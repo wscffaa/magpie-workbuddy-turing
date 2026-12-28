@@ -71,6 +71,7 @@ jobs:
       - run: node --check login-worker.mjs
       - run: node -e "import('./opencode.mjs')"
       - run: npm test
+      - run: node --test ../test/windows-usage.test.mjs
 
   compile-shim-macos:
     runs-on: macos-latest

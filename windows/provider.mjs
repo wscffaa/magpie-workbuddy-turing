@@ -1,4 +1,5 @@
 import { chatResponse } from "./chat.mjs"
+import { readUsage } from "./usage.mjs"
 
 const ID = "workbuddy-win"
 const NAME = "WorkBuddy Code 国内版（Windows）"
@@ -51,8 +52,7 @@ async function authorize(authenticate, initialSignal) {
     controller.signal.throwIfAborted()
     if (!verified?.signedIn) throw new Error("Missing SDK account")
     show("")
-    // SDK 自行管理凭据。Magpie 只保存本机登录标记，不接收真实令牌。
-    return { type: "success", access: "", refresh: "", expires: 0, source: SOURCE, accountId: "WorkBuddy Code" }
+    return { type: "success", access: "", refresh: "", expires: 0, source: SOURCE, accountId: "WorkBuddy Code", billing: verified.billing }
   }).catch((error) => {
     const message = loginError(error)
     fail(new Error(message))
@@ -117,6 +117,11 @@ export function createProvider({ authenticate, createSession }) {
       provider: ID,
       single: true,
       methods: [{ type: "oauth", label: "腾讯账号登录（浏览器）", authorize: (_, ctx) => authorize(authenticate, ctx?.signal) }],
+      async usage(getAuth, _provider, { signal } = {}) {
+        const auth = await getAuth()
+        if (!connected(auth)) return { error: "请先登录 WorkBuddy Code。", windows: [] }
+        return readUsage(auth, signal)
+      },
       async loader(getAuth) {
         if (!connected(await getAuth())) return {}
         return {

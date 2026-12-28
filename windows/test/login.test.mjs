@@ -3,7 +3,7 @@ import test from "node:test"
 import { createProvider } from "../provider.mjs"
 
 const url = "https://copilot.tencent.com/login?state=synthetic"
-const success = { signedIn: true, token: "private-value", userName: "private-name" }
+const success = { signedIn: true, token: "private-value", userName: "private-name", billing: "sealed-test-payload" }
 const local = { type: "oauth", source: "codebuddy-sdk" }
 
 function loginWith(authenticate) {
@@ -31,7 +31,7 @@ test("浏览器登录先给页面，等 SDK 成功才返回本机连接标记", 
   complete(success)
   assert.deepEqual(await result, {
     type: "success", refresh: "", access: "", expires: 0,
-    accountId: "WorkBuddy Code", source: "codebuddy-sdk",
+    accountId: "WorkBuddy Code", source: "codebuddy-sdk", billing: "sealed-test-payload",
   })
 })
 
