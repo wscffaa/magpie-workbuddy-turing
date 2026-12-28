@@ -5,7 +5,7 @@ This document defines what `magpie-workbuddy-turing` touches, what it explicitly
 ## What this plugin does
 
 - Reuses `@magpie-community/opencode-workbuddy-auth@0.2.92` for WorkBuddy CN (`workbuddy`) and WorkBuddy AI (`workbuddy-ai`).
-- On **macOS**, when you explicitly build the local shim via `scripts/setup-shim.sh`, attaches the `X-Device-Token` header minted by your **own locally installed** official `WorkBuddy.app` (`turing_sdk.node`) to four domestic `workbuddy` outbound paths only:
+- On **macOS**, **Linux `x86_64` / WSL2**, and **Windows**, after running `scripts/setup-shim.sh` (or setting `WORKBUDDY_DEVICE_TOKEN_FILE`), attaches the `X-Device-Token` header minted by the official domestic WorkBuddy `turing_sdk.node` to four domestic `workbuddy` outbound paths only:
   1. `meterAsked` — billing, quota, and daily check-in POST requests
   2. `liveModels` — `/v3/config` live model discovery
   3. `speech` — speech / transcription POST requests
@@ -15,8 +15,8 @@ This document defines what `magpie-workbuddy-turing` touches, what it explicitly
 
 ## What this plugin never does
 
-- **Zero proprietary redistribution:** Does **not** bundle `turing_sdk.node`, `turing-sdk-variant.json`, or any precompiled `.node` binary.
-- **Zero telemetry or token persistence:** Device tokens stay in memory only; nothing is written to disk or sent to any third-party host.
+- **Zero proprietary redistribution:** Does **not** bundle `turing_sdk.node`, `TuringShieldSDK.dll`, `turing-sdk-variant.json`, or any precompiled `.node`/`.dll`/`.exe` binary in git or releases. On Linux `x86_64`, `scripts/setup-shim.sh` fetches the official package directly from Tencent's update endpoint (`copilot.tencent.com/v2/update`) and verifies its SHA-256 on your own machine.
+- **Zero telemetry or long-lived token files:** Device tokens stay in memory only (on Linux Wine mode, a single-use `0700` temp directory file is unlinked immediately before `spawnWorker` resolves); nothing is sent to any third-party host.
 - **Zero international contamination:** `workbuddy-ai` (`site.ai === true`) and API-key sessions (`source === "key"`) are strictly exempt from device-token attachment.
 - **Fail-closed variant check:** If `turing-sdk-variant.json` is present and not `"domestic"`, or if the JSON is corrupt, the worker refuses to mint a token.
 - **No modifications to `WorkBuddy.app`:** The shim directory only holds symlinks and your locally compiled `cfpump.node`.

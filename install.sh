@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# End-to-end installer: build local macOS shim, mount plugin into Magpie, and run self-test.
+# End-to-end installer: configure local macOS or Linux x86_64 / WSL2 Turing runner, mount plugin into Magpie, and run self-test.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 bash "$SCRIPT_DIR/scripts/setup-shim.sh"

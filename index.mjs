@@ -7328,6 +7328,10 @@ function cnEstimateOption() {
 // and a request for any other is answered here, never sent. A price that
 // can't be read is not free, and a list that can't be read sends nothing.
 const FREE_ONLY = "free_only"
+// ALLOW_FREE_ALIAS treats hy4.1-flash-free as the same model as hy4.1-flash
+// (the free billing id WorkBuddy answers under). Off: any model other than
+// the one asked for is stopped with 503 model_swapped (see servedGuard).
+const ALLOW_FREE_ALIAS = "allow_free_alias"
 // PRICE_TTL is how long a list read for that check is used before it is
 // read again: a promotion that ends stops counting as free within it.
 const PRICE_TTL = 60_000
@@ -7356,6 +7360,228 @@ function notFree(site, model, why) {
     status: why ? 503 : 404,
     headers: { "content-type": "application/json", "X-Magpie-Sign-In": "kept" },
   })
+}
+
+// ---- strict served-model guard ----
+//
+// A reply names the model that answered it: a chat chunk's `model`, a
+// Messages event's `message.model`, a Responses event's `response.model`.
+// WorkBuddy answers a request for hy4.1-flash with hy4.1-flash-free, the
+// free billing id of the same Hy4.1-Flash model; magpie's swap check does
+// not know the -free suffix, so it marks every such call as another model
+// (● 换了模型). This guard reads the first model the reply names before
+// anything is handed to magpie:
+//   - the model asked for: the reply passes as it came;
+//   - a name in SERVED_ALIASES mapped to the model asked for, when
+//     allow_free_alias is on: the reply's model fields are written back to
+//     the model asked for (the same model's billing id, not a swap);
+//   - anything else: the upstream body is cancelled and a 503
+//     model_swapped answer goes back, so magpie fails this account and asks
+//     the next account or the next member of the routing group. Nothing of
+//     the other model's reply reaches the client.
+// Every later chunk is watched too: a reply that names another model after
+// the first passes ends the stream with an error instead of carrying it on.
+const SERVED_ALIASES = new Map([["hy4.1-flash-free", "hy4.1-flash"]])
+const SERVED_SCAN_MAX = 262144
+const SWAPPED_BLOCK_MS = 10 * 60_000
+const swappedBlocked = new Map()
+
+function servedModelOf(v) {
+  if (!v || typeof v !== "object") return ""
+  if (typeof v.model === "string" && v.model) return v.model
+  if (typeof v.message?.model === "string" && v.message.model) return v.message.model
+  if (typeof v.response?.model === "string" && v.response.model) return v.response.model
+  return ""
+}
+
+function servedModelInSSE(text) {
+  for (const line of text.split("\n")) {
+    const m = /^data:\s?(.*)$/.exec(line.replace(/\r$/, ""))
+    if (!m || m[1] === "[DONE]") continue
+    try {
+      const model = servedModelOf(JSON.parse(m[1]))
+      if (model) return model
+    } catch {}
+  }
+  return ""
+}
+
+function modelSwapped(site, asked, served) {
+  const msg = `${site?.name ?? "WorkBuddy"} answered with model ${served || "(unnamed)"} when ${asked} was asked. This plugin only lets the model asked for answer, so the reply was stopped before it reached the client; the request may be tried on another account or another pool.`
+  return new Response(JSON.stringify({ error: { message: msg, type: "model_swapped", code: "model_swapped" } }), {
+    status: 503,
+    statusText: "Service Unavailable",
+    headers: { "content-type": "application/json", "X-Magpie-Sign-In": "kept" },
+  })
+}
+
+function swappedBlockOf(key) {
+  const e = swappedBlocked.get(key)
+  if (!e) return null
+  if (Date.now() >= e.until) {
+    swappedBlocked.delete(key)
+    return null
+  }
+  return e
+}
+
+function rememberSwapped(key, served) {
+  if (!key) return
+  swappedBlocked.set(key, { served, until: Date.now() + SWAPPED_BLOCK_MS })
+  if (swappedBlocked.size > 512) swappedBlocked.delete(swappedBlocked.keys().next().value)
+}
+
+function servedHeaders(res) {
+  const h = new Headers(res.headers)
+  h.delete("content-length")
+  h.delete("content-encoding")
+  return h
+}
+
+function servedStream(chunks, reader) {
+  let i = 0
+  return new ReadableStream({
+    async pull(ctl) {
+      if (i < chunks.length) {
+        ctl.enqueue(chunks[i++])
+        return
+      }
+      if (!reader) {
+        ctl.close()
+        return
+      }
+      const { done, value } = await reader.read()
+      if (done) {
+        ctl.close()
+        return
+      }
+      if (value) ctl.enqueue(value)
+    },
+    async cancel(reason) {
+      try {
+        await reader?.cancel(reason)
+      } catch {}
+    },
+  })
+}
+
+function servedRewrite(asked, alias, sse) {
+  const dec = new TextDecoder()
+  const enc = new TextEncoder()
+  let rest = ""
+  let whole = ""
+  const bad = (model) => new Error(`WorkBuddy answered model ${model} when ${asked} was asked`)
+  const fix = (v) => {
+    if (!v || typeof v !== "object") return false
+    let changed = false
+    const set = (o, k) => {
+      if (o && typeof o === "object" && o[k] === alias) {
+        o[k] = asked
+        changed = true
+      }
+    }
+    set(v, "model")
+    set(v.message, "model")
+    set(v.response, "model")
+    return changed
+  }
+  const check = (v) => {
+    const m = servedModelOf(v)
+    if (m && m !== asked && m !== alias) throw bad(m)
+    return fix(v)
+  }
+  const line = (l) => {
+    const raw = l.replace(/\r$/, "")
+    const m = /^data:\s?(.*)$/.exec(raw)
+    if (!m || m[1] === "[DONE]") return l
+    let v
+    try {
+      v = JSON.parse(m[1])
+    } catch {
+      return l
+    }
+    return check(v) ? `data: ${JSON.stringify(v)}` : l
+  }
+  return new TransformStream({
+    transform(chunk, ctl) {
+      const text = dec.decode(chunk, { stream: true })
+      if (!sse) {
+        whole += text
+        return
+      }
+      rest += text
+      const lines = rest.split("\n")
+      rest = lines.pop()
+      if (lines.length) ctl.enqueue(enc.encode(lines.map(line).join("\n") + "\n"))
+    },
+    flush(ctl) {
+      if (!sse) {
+        whole += dec.decode()
+        if (!whole.trim()) return
+        let v
+        try {
+          v = JSON.parse(whole)
+        } catch {
+          ctl.enqueue(enc.encode(whole))
+          return
+        }
+        if (check(v)) ctl.enqueue(enc.encode(JSON.stringify(v)))
+        else ctl.enqueue(enc.encode(whole))
+        return
+      }
+      rest += dec.decode()
+      if (rest) ctl.enqueue(enc.encode(line(rest)))
+    },
+  })
+}
+
+async function servedGuard(site, res, asked, { allowAlias = false, maxBytes = SERVED_SCAN_MAX } = {}) {
+  if (!res || !res.body || typeof asked !== "string" || !asked) return { res, served: "", verdict: "unknown" }
+  const ctype = res.headers.get("content-type") ?? ""
+  const sse = /event-stream/i.test(ctype)
+  const json = !sse && /json/i.test(ctype)
+  if (!sse && !json) return { res, served: "", verdict: "unknown" }
+  const reader = res.body.getReader()
+  const dec = new TextDecoder()
+  const chunks = []
+  let text = ""
+  let served = ""
+  let ended = false
+  while (!served && text.length < maxBytes) {
+    const { done, value } = await reader.read()
+    if (done) {
+      ended = true
+      break
+    }
+    chunks.push(value)
+    text += dec.decode(value, { stream: true })
+    if (sse) served = servedModelInSSE(text)
+    else {
+      try {
+        served = servedModelOf(JSON.parse(text))
+      } catch {}
+    }
+  }
+  if (!served) {
+    return {
+      res: new Response(servedStream(chunks, ended ? null : reader), { status: res.status, statusText: res.statusText, headers: servedHeaders(res) }),
+      served: "",
+      verdict: "unknown",
+    }
+  }
+  const alias = SERVED_ALIASES.get(served) === asked ? served : ""
+  if (served === asked) {
+    const body = servedStream(chunks, ended ? null : reader).pipeThrough(servedRewrite(asked, "", sse))
+    return { res: new Response(body, { status: res.status, statusText: res.statusText, headers: servedHeaders(res) }), served, verdict: "same" }
+  }
+  if (allowAlias && alias) {
+    const body = servedStream(chunks, ended ? null : reader).pipeThrough(servedRewrite(asked, alias, sse))
+    return { res: new Response(body, { status: res.status, statusText: res.statusText, headers: servedHeaders(res) }), served, verdict: "alias" }
+  }
+  try {
+    await reader.cancel()
+  } catch {}
+  return { res: modelSwapped(site, asked, served), served, verdict: "swapped" }
 }
 
 // ---- speech -------------------------------------------------------------------
@@ -8004,6 +8230,18 @@ function makePlugin(site) {
             de: `Entfernt den Namen von DeepSeek Harness aus dem, was an ${site.name} gesendet wird: die erste Zeile sowie die Zeilen zu seinem Checkout und seiner Web-GUI. Pfade, Befehle und Tools bleiben unverändert.`,
           },
         },
+        {
+          key: ALLOW_FREE_ALIAS,
+          label: "Treat hy4.1-flash-free as hy4.1-flash",
+          description: `WorkBuddy answers a request for hy4.1-flash with the model id hy4.1-flash-free, the free billing id of the same Hy4.1-Flash model. Off: any reply whose model differs from the one asked for is stopped and answered 503, so magpie tries the next account or pool. On: a reply under hy4.1-flash-free is accepted and its model field is written back to hy4.1-flash, so magpie doesn't mark the account as having switched models. Other models are always stopped.`,
+          labels: { zh: "把 hy4.1-flash-free 当作 hy4.1-flash", "zh-TW": "把 hy4.1-flash-free 當作 hy4.1-flash", ja: "hy4.1-flash-free を hy4.1-flash として扱う", de: "hy4.1-flash-free als hy4.1-flash behandeln" },
+          descriptions: {
+            zh: `WorkBuddy 对 hy4.1-flash 的请求会以模型 id hy4.1-flash-free 回答，这是同一个 Hy4.1-Flash 模型的免费计费 id。关闭：只要回复里的模型与请求不同就中断并返回 503，由 magpie 换下一个账号或路由池。开启：接受 hy4.1-flash-free 的回复并把 model 字段写回 hy4.1-flash，magpie 就不会把该账号标记为换了模型。其他模型始终会被中断。`,
+            "zh-TW": `WorkBuddy 對 hy4.1-flash 的請求會以模型 id hy4.1-flash-free 回答，這是同一個 Hy4.1-Flash 模型的免費計費 id。關閉：只要回覆裡的模型與請求不同就中斷並回傳 503，由 magpie 換下一個帳號或路由池。開啟：接受 hy4.1-flash-free 的回覆並把 model 欄位寫回 hy4.1-flash，magpie 就不會把該帳號標記為換了模型。其他模型始終會被中斷。`,
+            ja: `WorkBuddy は hy4.1-flash のリクエストに、同じ Hy4.1-Flash モデルの無料課金 id である hy4.1-flash-free で答えます。オフ：返答の model がリクエストと違えば中断して 503 を返し、magpie が次のアカウントやルーティングプールを試します。オン：hy4.1-flash-free の返答を受け入れ、model フィールドを hy4.1-flash に書き戻すので、magpie はそのアカウントを別モデルに切り替えたと記録しません。ほかのモデルは常に中断します。`,
+            de: `WorkBuddy antwortet auf eine Anfrage für hy4.1-flash mit der Modell-id hy4.1-flash-free, der kostenlosen Abrechnungs-id desselben Hy4.1-Flash-Modells. Aus: Jede Antwort, deren Modell vom angefragten abweicht, wird abgebrochen und mit 503 beantwortet, sodass magpie das nächste Konto oder den nächsten Pool versucht. Ein: Eine Antwort unter hy4.1-flash-free wird angenommen und ihr model-Feld auf hy4.1-flash zurückgeschrieben, sodass magpie das Konto nicht als Modellwechsel markiert. Andere Modelle werden immer abgebrochen.`,
+          },
+        },
         // the China build's deepseek-v4.1-flash window counted from this
         // machine's ledger and routed on (CN_ESTIMATE, plugins#1806)
         ...(site.ai ? [] : [cnEstimateOption()]),
@@ -8185,6 +8423,9 @@ function makePlugin(site) {
             // a model known to turn tool results then the user's message away
             // gets the empty reply between them up front (see endsAfterTools)
             const model = chat?.model
+            const swappedKey = typeof model === "string" && model ? `${site.id}|${a.uid ?? a.accountId ?? ""}|${model}` : ""
+            const blocked = swappedKey ? swappedBlockOf(swappedKey) : null
+            if (blocked) return modelSwapped(site, model, blocked.served)
             // a system prompt WorkBuddy refused before goes as the user's
             // words at once (see systemAsUser)
             const sysKey = native ? "" : digestOf(systemKeyOf(chat))
@@ -8288,6 +8529,14 @@ function makePlugin(site) {
             }
             // renewed here: a mark the account had comes off
             if (res.status >= 400) return explained(res,native && !nativeOf(site, model) && [400, 404, 500].includes(res.status) ? messagesHint(site, model) : "")
+            if (res.ok && typeof model === "string" && model) {
+              const g = await servedGuard(site, res, model, { allowAlias: magpie?.option?.(site.id, ALLOW_FREE_ALIAS) === true })
+              if (g.verdict === "swapped") {
+                rememberSwapped(swappedKey, g.served)
+                return g.res
+              }
+              res = g.res
+            }
             // kept as the account it went as, after any renewal
             const keptFor = extraConv ? extraScope(site, a, model, extraConv) : ""
             const relayed = async () => {
@@ -8706,4 +8955,4 @@ export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { attachTuringToken, getTuringStatus, answeredAt, refusedAt, refusedAnew, agedTurns, checkinRefused, OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, APP_BUNDLE_AI, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, LISTS_KEPT, CHAT_SETTLES, repriced, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, unechoed, echoText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, signInUnsure, unsure, failed, UNSURE_MOST, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX, KIMI_WINDOW_AI, AI_WINDOWS }
+export const _internal = { servedGuard, modelSwapped, SERVED_ALIASES, swappedBlocked, attachTuringToken, getTuringStatus, answeredAt, refusedAt, refusedAnew, agedTurns, checkinRefused, OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, APP_BUNDLE_AI, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, LISTS_KEPT, CHAT_SETTLES, repriced, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, unechoed, echoText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, signInUnsure, unsure, failed, UNSURE_MOST, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX, KIMI_WINDOW_AI, AI_WINDOWS }

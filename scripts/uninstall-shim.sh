@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Remove the locally built macOS shim without modifying /Applications/WorkBuddy.app.
+# Remove the locally built macOS shim or Linux Wine/WSL2 runner directory without touching installed apps.
 SHIM_DIR="${WORKBUDDY_TURING_SHIM_DIR:-$HOME/.local/share/magpie-workbuddy-turing-shim}"
 
 if [[ -d "$SHIM_DIR" ]]; then

@@ -7,7 +7,10 @@ assert.ok(status0.sdkDir, "Expected local shim directory to be configured; run s
 const t0 = Date.now()
 const [tok1, tok2] = await Promise.all([getTuringToken(), getTuringToken()])
 const coldMs = Date.now() - t0
-assert.ok(tok1.startsWith("v3:") && tok1.length >= 1000, `Unexpected token len=${tok1.length}`)
+assert.ok(
+  tok1.startsWith("v3:") && tok1.length >= 1000,
+  `Unexpected token len=${tok1.length} status=${JSON.stringify(getTuringStatus())}`,
+)
 assert.equal(tok1, tok2, "Single-flight dedupe should return identical token")
 
 const t1 = Date.now()
@@ -38,6 +41,8 @@ assert.equal(intlHeaders.get("X-Machine-ID"), "keep-mid")
 
 console.log(JSON.stringify({
   ok: true,
+  platform: process.platform,
+  mode: status0.mode,
   sdkDir: status0.sdkDir,
   tokenPrefix: tok1.slice(0, 6),
   tokenLen: tok1.length,

@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow `<upstream>-turing.<patch>`.
 
+## [0.2.92-turing.2] - 2026-12-28
+
+### Added
+
+- **Linux `x86_64` standalone, WSL2, and external token-file support** (verified end-to-end on Ubuntu 24.04 `x86_64`):
+  - Standalone headless Linux `x86_64` mode in `scripts/setup-shim.sh`: queries Tencent's official `win32-x64-user` update feed (`copilot.tencent.com/v2/update`), verifies SHA-256 of the official installer, extracts only `native/turing-sdk` (~2 MB) via `7z` and removes the installer archive immediately, verifies official Node.js `v22.21.1` `win-x64` (`node.exe`) against `SHASUMS256.txt`, and mints genuine `v3:...` `X-Device-Token` headers via headless `wine64` + ephemeral `TURING_OUT_FILE` IPC (avoiding Wine `uv_pipe_open` `EBADF` without keeping tokens on disk).
+  - WSL2 Windows-host bridge (`mode: "wsl"`): automatically reuses Windows `WorkBuddy` and `node.exe` across `/mnt/c` without Wine or extra downloads when available.
+  - External token file reader (`WORKBUDDY_DEVICE_TOKEN_FILE`, supporting bare `v3:...` text and `{"token":"v3:..."}` JSON) for `linux-arm64` or container volume mounts, plus native Windows `WorkBuddy` path discovery.
+- **Strict served-model guard (`servedGuard`)**:
+  - Verifies the upstream response model on every chat, Messages, and Responses stream before relaying chunks to Magpie; by default (`allow_free_alias` off), any reply whose served model differs from the requested model is cancelled immediately and answered with `503 model_swapped` (`X-Magpie-Sign-In: kept`) so Magpie fails over to the next account or pool without polluting the session.
+  - Optional provider toggle (`allow_free_alias`) normalizes WorkBuddy's `hy4.1-flash-free` free-billing suffix back to `hy4.1-flash` while still rejecting any cross-model mismatch.
+
 ## [0.2.92-turing.1] - 2026-12-28
 
 ### Changed

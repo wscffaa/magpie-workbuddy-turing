@@ -1,7 +1,10 @@
 'use strict'
 
+const fs = require('node:fs')
+
 const mode = process.argv[2] === 'probe' ? 'probe' : 'token'
 const sdkDir = (process.env.TURING_SDK_DIR || '').trim()
+const outFile = (process.env.TURING_OUT_FILE || '').trim()
 const timeoutMs = Number.parseInt(process.env.TURING_TIMEOUT_MS || '', 10) || 15000
 
 let done = false
@@ -9,7 +12,17 @@ function finish(code, payload) {
   if (done) return
   done = true
   clearTimeout(watchdog)
-  process.stdout.write(`${JSON.stringify(payload)}\n`, () => process.exit(code))
+  const line = `${JSON.stringify(payload)}\n`
+  if (outFile) {
+    try {
+      const tmpFile = `${outFile}.tmp`
+      fs.writeFileSync(tmpFile, line, { encoding: 'utf8', mode: 0o600 })
+      fs.renameSync(tmpFile, outFile)
+    } catch {}
+    setTimeout(() => process.exit(code), 200)
+    return
+  }
+  process.stdout.write(line, () => process.exit(code))
 }
 
 const watchdog = setTimeout(() => {

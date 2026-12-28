@@ -1,9 +1,13 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs"
+import { spawnSync } from "node:child_process"
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { attachTuringToken, getTuringStatus, _test } from "../turing-token.mjs"
+import { fileURLToPath } from "node:url"
+import { attachTuringToken, getTuringToken, getTuringStatus, _test } from "../turing-token.mjs"
+
+const WORKER_PATH = fileURLToPath(new URL("../turing-worker.cjs", import.meta.url))
 
 test("international site (workbuddy-ai) is strictly exempt from token attachment", async () => {
   const headers = new Headers({ "X-Machine-ID": "keep-me", "X-Session-ID": "keep-session" })
@@ -51,7 +55,6 @@ test("isDomesticSdk allows only domestic variant and fails closed on non-domesti
     const rel = join(root, "build", "Release")
     mkdirSync(rel, { recursive: true })
 
-    // No variant file -> permissive default
     assert.equal(_test.isDomesticSdk(root), true)
 
     writeFileSync(join(rel, "turing-sdk-variant.json"), JSON.stringify({ variant: "domestic" }))
@@ -69,13 +72,112 @@ test("isDomesticSdk allows only domestic variant and fails closed on non-domesti
 
 test("resolveSdkDir returns empty string when explicit override lacks native binary", () => {
   const prev = process.env.WORKBUDDY_TURING_SDK_DIR
+  const prevFile = process.env.WORKBUDDY_DEVICE_TOKEN_FILE
   const root = mkdtempSync(join(tmpdir(), "wb-turing-empty-"))
   try {
+    delete process.env.WORKBUDDY_DEVICE_TOKEN_FILE
     process.env.WORKBUDDY_TURING_SDK_DIR = root
     assert.equal(_test.resolveSdkDir(), "")
   } finally {
     if (prev === undefined) delete process.env.WORKBUDDY_TURING_SDK_DIR
     else process.env.WORKBUDDY_TURING_SDK_DIR = prev
+    if (prevFile !== undefined) process.env.WORKBUDDY_DEVICE_TOKEN_FILE = prevFile
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test("toWinePath and toWslWinPath convert Linux paths accurately", () => {
+  assert.equal(_test.toWinePath("/home/ubuntu/.local/share/sdk"), "Z:\\home\\ubuntu\\.local\\share\\sdk")
+  assert.equal(_test.toWslWinPath("/mnt/c/Users/Alice/WorkBuddy"), "C:\\Users\\Alice\\WorkBuddy")
+  assert.equal(_test.toWslWinPath("/opt/not-drvfs"), "")
+})
+
+test("WORKBUDDY_DEVICE_TOKEN_FILE supports bare v3 token and JSON envelope", async () => {
+  const prevFile = process.env.WORKBUDDY_DEVICE_TOKEN_FILE
+  const root = mkdtempSync(join(tmpdir(), "wb-token-file-"))
+  try {
+    _test.resetCache()
+    const fakeTok = "v3:" + "A".repeat(1120)
+    const barePath = join(root, "bare.txt")
+    writeFileSync(barePath, fakeTok + "\n")
+    process.env.WORKBUDDY_DEVICE_TOKEN_FILE = barePath
+    assert.equal(await getTuringToken(), fakeTok)
+    assert.equal(getTuringStatus().mode, "file")
+
+    _test.resetCache()
+    const jsonPath = join(root, "cache.json")
+    writeFileSync(jsonPath, JSON.stringify({ token: fakeTok }))
+    process.env.WORKBUDDY_DEVICE_TOKEN_FILE = jsonPath
+    const headers = new Headers({ "X-Machine-ID": "old-mid", "X-Session-ID": "old-sid" })
+    assert.equal(await attachTuringToken({ ai: false }, headers, { source: "oauth" }), true)
+    assert.equal(headers.get("X-Device-Token"), fakeTok)
+    assert.equal(headers.has("X-Machine-ID"), false)
+    assert.equal(headers.has("X-Session-ID"), false)
+
+    _test.resetCache()
+    const badPath = join(root, "bad.txt")
+    writeFileSync(badPath, "not-a-v3-token")
+    assert.equal(_test.readTokenFile(badPath).token, "")
+    assert.equal(_test.readTokenFile(badPath).error, "token-file-malformed")
+  } finally {
+    _test.resetCache()
+    if (prevFile === undefined) delete process.env.WORKBUDDY_DEVICE_TOKEN_FILE
+    else process.env.WORKBUDDY_DEVICE_TOKEN_FILE = prevFile
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("turing-worker.cjs writes JSON payload to TURING_OUT_FILE without stdout pipes", () => {
+  const root = mkdtempSync(join(tmpdir(), "wb-worker-out-"))
+  try {
+    const outFile = join(root, "out.json")
+    const fakeSdk = join(root, "sdk")
+    mkdirSync(fakeSdk, { recursive: true })
+    writeFileSync(
+      join(fakeSdk, "index.js"),
+      "module.exports = { isSupported: () => true, configure: () => {}, fetchDeviceToken: async () => 'v3:' + 'B'.repeat(1100) };\n",
+    )
+    const res = spawnSync(process.execPath, [WORKER_PATH, "token"], {
+      stdio: ["ignore", "ignore", "pipe"],
+      env: { ...process.env, TURING_SDK_DIR: fakeSdk, TURING_OUT_FILE: outFile },
+    })
+    assert.equal(res.status, 0)
+    const parsed = JSON.parse(readFileSync(outFile, "utf8"))
+    assert.equal(parsed.ok, true)
+    assert.equal(parsed.token.length, 1103)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("parseWorkerClose accepts complete TURING_OUT_FILE v3 token even on post-flush Wine SIGABRT", () => {
+  const validTok = "v3:" + "C".repeat(1130)
+  const okWine = _test.parseWorkerClose({
+    code: null,
+    signal: "SIGABRT",
+    stdout: "",
+    stderr: "free(): invalid pointer",
+    outFileContent: JSON.stringify({ ok: true, token: validTok, ms: 940 }) + "\n",
+  })
+  assert.equal(okWine.ok, true)
+  assert.equal(okWine.token, validTok)
+  assert.equal(okWine.ms, 940)
+
+  const failStdout = _test.parseWorkerClose({
+    code: null,
+    signal: "SIGABRT",
+    stdout: JSON.stringify({ ok: true, token: validTok }),
+    stderr: "free(): invalid pointer",
+    outFileContent: null,
+  })
+  assert.equal(failStdout.ok, false)
+
+  const failMalformed = _test.parseWorkerClose({
+    code: null,
+    signal: "SIGABRT",
+    stdout: "",
+    stderr: "abort",
+    outFileContent: JSON.stringify({ ok: true, token: "short" }),
+  })
+  assert.equal(failMalformed.ok, false)
 })
