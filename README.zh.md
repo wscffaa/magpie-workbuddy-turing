@@ -48,9 +48,9 @@
       <img src=".github/assets/showcase-magpie-ui.png" alt="Magpie 插件挂载状态与 macOS 真机图灵盾自检实测" width="100%" />
     </td>
     <td width="42%">
-      <h3>一条命令构建本机原生垫片</h3>
-      <p>在你的 Mac 上本地编译 28 行 CoreFoundation <code>CFRunLoopRunInMode</code> N-API 泵，并通过软链接复用本机已装的正版 <code>WorkBuddy.app</code> 原生 SDK，零闭源二进制分发。</p>
-      <p><strong>macOS arm64 实测：</strong>冷启动签发约 300 ms，4 分钟内存缓存命中 0 ms，国际版 <code>workbuddy-ai</code> 严格旁路；隔离失效冷备号后连续 1 小时 168/168 全部 <code>HTTP 200</code>。</p>
+      <h3>一条命令接通 Mac 本地客户端模块</h3>
+      <p>在本机编译一小段 CoreFoundation <code>CFRunLoopRunInMode</code> 循环代码，并通过软链接直接复用你电脑上已安装的 <code>WorkBuddy.app</code> 原生 SDK，仓库不分发任何闭源二进制。</p>
+      <p><strong>macOS arm64 连续 19 小时 DSH 高负载实测（4 个国内号）：</strong>累计跑完 <strong>10.18 亿（1.02B）Tokens</strong>（KV Cache 命中率 98.5%）、<strong>3,314 / 3,334 次 <code>HTTP 200</code></strong>（<strong>0 次</strong> <code>401</code>/<code>12153</code> 掉登录），4 个号 500 基础积分全部跑满自动续扣额外积分，跨夜自动签到（+100 分/号）全部正常到账。</p>
     </td>
   </tr>
 </table>
@@ -76,7 +76,7 @@
 
 | 特性 | 实现说明 |
 |---|---|
-| **国内版真机 `X-Device-Token`** | 通过 28 行 CoreFoundation `CFRunLoopRunInMode` N-API 泵（`shim/cfpump.c`）在短生命周期独立 Node 子进程中签发令牌 |
+| **国内版真机 `X-Device-Token`** | 通过 `shim/cfpump.c` 驱动 macOS `CFRunLoopRunInMode` 事件循环，在短生命周期独立 Node 子进程中签发令牌 |
 | **4 处精准钩子** | 仅作用于国内版 `workbuddy` 的 `meterAsked`（账单/签到）、`/v3/config`、`speech`、`chat`，自动移除互斥的 `X-Machine-ID` / `X-Session-ID` |
 | **国际版严格豁免** | `workbuddy-ai` 与 API-Key 会话绝不注入设备令牌；非 `domestic` 变体自动 fail-closed |
 | **低开销缓存与容错** | 内存缓存 4 分钟（硬上限 5 分钟）、并发单飞去重、15 秒看门狗，支持 `MAGPIE_WORKBUDDY_DEVICE_TOKEN=0` 一键关闭 |
