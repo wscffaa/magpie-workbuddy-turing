@@ -1,6 +1,8 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { _internal, WorkBuddyAuthPlugin, WorkBuddyAIAuthPlugin } from "../index.mjs"
+
+process.env.NODE_ENV = "test"
+const { _internal, WorkBuddyAuthPlugin, WorkBuddyAIAuthPlugin } = await import("../index.mjs")
 
 const { servedGuard, modelSwapped, SERVED_ALIASES } = _internal
 const site = { name: "WorkBuddy" }

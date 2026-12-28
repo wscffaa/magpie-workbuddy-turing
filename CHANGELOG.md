@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow `<upstream>-turing.<patch>`.
 
+## [Unreleased]
+
+### Added
+
+- Experimental native Windows x64 support for WorkBuddy CN, including local client version detection, SDK path overrides and an optional Win32 message pump. Token generation with the real Windows SDK remains unverified.
+- PowerShell installation (`install.ps1`) and cleanup of recognized shim files and the SDK junction. `npm run setup-shim` and `npm run uninstall-shim` select the platform scripts.
+- Isolated Windows tests for SDK discovery, setup and removal.
+
+### Changed
+
+- Native Windows setup and runtime reject invalid, conflicting or non-domestic SDK variant metadata at the SDK root and in `build/Release`.
+- Limit the live test JSON to `ok`, platform, mode, token length and timings.
+
 ## [0.2.92-turing.2] - 2026-12-28
 
 ### Added

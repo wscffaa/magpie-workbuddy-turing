@@ -35,6 +35,12 @@ jobs:
           node --check turing-token.mjs
           node --check turing-worker.cjs
           node --check shim/index.cjs
+          node --check shim/sdk.cjs
+          node --check shim/windows.cjs
+          node --check windows-client.mjs
+          node --check test/test-turing.mjs
+          node --check scripts/setup-shim.mjs
+          node --check scripts/uninstall-shim.mjs
 
       - name: Check shell scripts syntax
         run: |
@@ -68,3 +74,61 @@ jobs:
             -o /tmp/cfpump.node \
             shim/cfpump.c
           ls -lh /tmp/cfpump.node
+
+  verify-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: Check JS syntax
+        shell: pwsh
+        run: |
+          foreach ($f in @("index.mjs","opencode.mjs","opencode2.mjs","turing-token.mjs","turing-worker.cjs","shim/index.cjs","shim/sdk.cjs","shim/windows.cjs","windows-client.mjs","test/test-turing.mjs","scripts/setup-shim.mjs","scripts/uninstall-shim.mjs")) {
+            node --check $f
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+
+      - name: Check PowerShell script syntax
+        shell: pwsh
+        run: |
+          foreach ($f in @("install.ps1","scripts/shim-dir.ps1","scripts/setup-shim.ps1","scripts/uninstall-shim.ps1")) {
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error $_.Message }
+              exit 1
+            }
+          }
+
+      - name: Run unit tests
+        shell: pwsh
+        run: npm test
+
+      - name: Ensure no proprietary native binaries are committed
+        shell: pwsh
+        run: |
+          $found = Get-ChildItem -Recurse -Filter *.node -File | Where-Object { $_.FullName -notmatch '\\.git\\' }
+          if ($found) {
+            Write-Error "compiled .node binary found in repository"
+            exit 1
+          }
+          Write-Host "OK: zero .node binaries in repository"
+
+      - name: Verify winpump.c compiles cleanly on Windows
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+          $inst = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1
+          $vcvars = Join-Path $inst "VC\Auxiliary\Build\vcvars64.bat"
+          cmd /c "call `"$vcvars`" >nul && cl /nologo /O2 /LD /DUNICODE /D_UNICODE /Fe:`"$env:TEMP\winpump.node`" shim\winpump.c user32.lib"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if (-not (Test-Path "$env:TEMP\winpump.node")) { Write-Error "winpump.node not produced"; exit 1 }
+          node -e "require(require('node:path').join(process.env.TEMP, 'winpump.node')).pump()"

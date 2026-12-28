@@ -5,7 +5,8 @@ This document defines what `magpie-workbuddy-turing` touches, what it explicitly
 ## What this plugin does
 
 - Reuses `@magpie-community/opencode-workbuddy-auth@0.2.92` for WorkBuddy CN (`workbuddy`) and WorkBuddy AI (`workbuddy-ai`).
-- On **macOS**, **Linux `x86_64` / WSL2**, and **Windows**, after running `scripts/setup-shim.sh` (or setting `WORKBUDDY_DEVICE_TOKEN_FILE`), attaches the `X-Device-Token` header minted by the official domestic WorkBuddy `turing_sdk.node` to four domestic `workbuddy` outbound paths only:
+- Uses `scripts/setup-shim.sh` on **macOS** and **Linux `x86_64` / WSL2**. On **native Windows x64 (experimental)**, `scripts\setup-shim.ps1` links the installed WorkBuddy CN SDK, which the worker can also load directly. `WORKBUDDY_DEVICE_TOKEN_FILE` takes precedence over all SDK settings at runtime.
+- Attaches `X-Device-Token` only to four domestic `workbuddy` paths.
   1. `meterAsked` — billing, quota, and daily check-in POST requests
   2. `liveModels` — `/v3/config` live model discovery
   3. `speech` — speech / transcription POST requests
@@ -18,8 +19,8 @@ This document defines what `magpie-workbuddy-turing` touches, what it explicitly
 - **Zero proprietary redistribution:** Does **not** bundle `turing_sdk.node`, `TuringShieldSDK.dll`, `turing-sdk-variant.json`, or any precompiled `.node`/`.dll`/`.exe` binary in git or releases. On Linux `x86_64`, `scripts/setup-shim.sh` fetches the official package directly from Tencent's update endpoint (`copilot.tencent.com/v2/update`) and verifies its SHA-256 on your own machine.
 - **Zero telemetry or long-lived token files:** Device tokens stay in memory only (on Linux Wine mode, a single-use `0700` temp directory file is unlinked immediately before `spawnWorker` resolves); nothing is sent to any third-party host.
 - **Zero international contamination:** `workbuddy-ai` (`site.ai === true`) and API-key sessions (`source === "key"`) are strictly exempt from device-token attachment.
-- **Fail-closed variant check:** If `turing-sdk-variant.json` is present and not `"domestic"`, or if the JSON is corrupt, the worker refuses to mint a token.
-- **No modifications to `WorkBuddy.app`:** The shim directory only holds symlinks and your locally compiled `cfpump.node`.
+- **Fail-closed variant check:** If `turing-sdk-variant.json` is present and not `"domestic"`, or if the JSON is corrupt, the worker refuses to mint a token. On native Windows, setup and runtime check both the SDK root and `build/Release`. Every variant file present must specify `"variant": "domestic"`.
+- **No modifications to installed WorkBuddy clients.** The macOS shim uses symlinks and a locally compiled `cfpump.node`. The Windows shim uses a directory junction and an optional `winpump.node`. Keep `WORKBUDDY_TURING_SHIM_DIR` separate from WorkBuddy. Windows setup refuses to overwrite an unrecognized nonempty directory.
 
 ## Preventing `12153` refresh-token revocations
 
@@ -32,5 +33,5 @@ WorkBuddy issues single-use refresh tokens. Holding the **same domestic account*
 ## Instant disable & rollback
 
 - Temporary kill-switch (no reinstall): set `MAGPIE_WORKBUDDY_DEVICE_TOKEN=0` and restart Magpie.
-- Remove shim only: `bash scripts/uninstall-shim.sh`.
-- Switch back to upstream: `magpie plugin off magpie-workbuddy-turing-auth && magpie plugin on @magpie-community/opencode-workbuddy-auth`.
+- Run `npm run uninstall-shim` from the project directory. On Windows, `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\uninstall-shim.ps1` removes only recognized shim files and the SDK junction. Direct SDK discovery remains available. On macOS and Linux, `bash scripts/uninstall-shim.sh` removes the entire shim directory.
+- To switch back to upstream, run `magpie plugin off magpie-workbuddy-turing-auth` and then `magpie plugin on @magpie-community/opencode-workbuddy-auth`.

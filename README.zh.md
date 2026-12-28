@@ -13,6 +13,7 @@
     <a href="LICENSE"><img src="https://img.shields.io/github/license/wscffaa/magpie-workbuddy-turing?style=flat-square&color=0f766e" alt="License" /></a>
     <img src="https://img.shields.io/badge/macOS-arm64%20%7C%20x86__64-111827?style=flat-square" alt="macOS supported" />
     <img src="https://img.shields.io/badge/Linux-x86__64%20%7C%20WSL2-1d4ed8?style=flat-square" alt="Linux supported" />
+    <a href="#3-windows-x64-实验性支持"><img src="https://img.shields.io/badge/Windows%20x64-experimental-0078d4?style=flat-square" alt="Windows x64 实验性支持" /></a>
     <a href="https://linux.do"><img src="https://img.shields.io/badge/Community-LINUX%20DO-0f172a?style=flat-square" alt="LINUX DO Community" /></a>
   </p>
 
@@ -85,12 +86,13 @@
 | 改动点 | 具体做法 |
 |---|---|
 | **支持 macOS + Linux (`x86_64` / WSL2)** | Mac 用 `shim/cfpump.c` 推 `CFRunLoopRunInMode`；WSL2 直连宿主机 Windows SDK；纯 Linux `x86_64` 通过无头 `wine64` + 一次性临时文件回传调用官方 `win32-x64` SDK（Ubuntu 24.04 实测签发 1,130+ 字符 `v3:...` token） |
+| **原生 Windows x64（实验性）** | 自动识别本机 WorkBuddy 客户端版本和国内版 SDK，可选编译 Win32 消息泵 `shim/winpump.c` |
 | **只改国内版 4 处请求** | 只在 `workbuddy` 国内版的查额度/签到（`meterAsked`）、`/v3/config`、语音（`speech`）和聊天（`chat`）请求里补上 `X-Device-Token`，并去掉冲突的 `X-Machine-ID` / `X-Session-ID` |
 | **国际版保持原样** | 国际版 `workbuddy-ai` 和 API Key 模式直接跳过这段逻辑；如果检测到 SDK 不是 `domestic` 国内版也会直接停用，两边能在同一个插件里一起用 |
 | **内存缓存 4 分钟** | 拿到的设备 token 只在内存里缓存 4 分钟（最多不超过 5 分钟，不长期落盘，并发请求只取一次），子进程带超时保护 |
 | **跟进官方 `0.2.92`** | 已同步官方 `0.2.92` 对复杂工具参数 `$ref` 递归展开的限流修复，避免畸形工具定义卡住插件进程 |
 | **响应模型一致性检查** | 默认核对上游返回的 `model` 字段；只要与请求的模型名不一致（含未开启别名开关时的 `-free` 后缀），立即中断流并返回 `503 model_swapped` 让 Magpie 切下一个号或路由池，不把换过模型的回复传给客户端 |
-| **不分发闭源二进制** | 仓库只放 JS、Shell 和 C 源码（CI 检查拦截 `.node` 文件入库），所有平台均在用户本机现场编译或校验拉取 |
+| **不分发闭源二进制** | 仓库只放源码（CI 拦截 `.node` 文件入库）。macOS 和 Windows 复用本机 SDK，WSL2 复用宿主机 SDK，独立 Linux 在本机下载并校验 SDK |
 
 ## 工作原理
 
@@ -128,6 +130,22 @@ cd magpie-workbuddy-turing
 bash install.sh
 ```
 
+### 3. Windows x64 实验性支持
+
+请先安装国内版 WorkBuddy、独立的 x64 Node.js `>= 20` 和 Magpie CLI。**尚未验证真实 Windows SDK 能否签发设备令牌**。
+
+```powershell
+git clone https://github.com/wscffaa/magpie-workbuddy-turing.git
+cd magpie-workbuddy-turing
+# 自定义安装位置时，取消下一行注释并指向包含 resources 的目录
+# $env:WORKBUDDY_APP_PATH = 'D:\Apps\WorkBuddy'
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+`install.ps1` 安装桥接模块，将插件添加到 Magpie，然后运行本机自检。只安装桥接模块可运行 `npm run setup-shim`。脚本通过目录联接指向 `resources\app.asar.unpacked\native\turing-sdk` 下的原生模块。检测到 MSVC 或 `clang-cl` 时会编译可选的 `winpump.node`，没有编译器时由 Node 子进程直接调用 SDK。
+
+### 所有平台
+
 装好后记得把官方原版插件关掉，免得两个插件抢同一个 `workbuddy` ID：
 
 ```bash
@@ -163,18 +181,21 @@ magpie plugin off @magpie-community/opencode-workbuddy-auth
 | 环境变量 | 默认值 | 用途 |
 |---|---|---|
 | `MAGPIE_WORKBUDDY_DEVICE_TOKEN` | 开启 | 设为 `0` / `false` / `off` 可临时关闭 `X-Device-Token` 注入 |
-| `WORKBUDDY_APP_PATH` | `/Applications/WorkBuddy.app` | macOS 上指定其他位置的国内版 `WorkBuddy.app` |
-| `WORKBUDDY_TURING_SHIM_DIR` | `~/.local/share/magpie-workbuddy-turing-shim` | `scripts/setup-shim.sh` 的本地运行目录 |
-| `WORKBUDDY_DEVICE_TOKEN_FILE` | 未设置 | Linux `arm64` 或容器环境下读取外部同步的 token 文件（支持纯文本 `v3:...` 或 `{"token":"v3:..."}` JSON） |
+| `WORKBUDDY_APP_PATH` | macOS 为 `/Applications/WorkBuddy.app`，Windows 自动查找 | 国内版 WorkBuddy 安装根目录，例如 `%LOCALAPPDATA%\Programs\WorkBuddy` |
+| `WORKBUDDY_TURING_SHIM_DIR` | macOS / Linux 为 `~/.local/share/magpie-workbuddy-turing-shim`，Windows 为 `%LOCALAPPDATA%\magpie-workbuddy-turing-shim` | 安装、运行和卸载时使用的桥接模块专用目录 |
+| `WORKBUDDY_DEVICE_TOKEN_FILE` | 未设置 | 运行时优先于所有 SDK 设置。Linux `arm64` 或容器环境下读取外部同步的 token 文件（支持纯文本 `v3:...` 或 `{"token":"v3:..."}` JSON） |
 | `WORKBUDDY_WINE_BIN` | 自动查找 | Linux `x86_64` 手动指定 `wine64` 可执行文件路径 |
-| `WORKBUDDY_TURING_SDK_DIR` | 自动查找 | 手动指定 SDK 目录 |
+| `WORKBUDDY_TURING_SDK_DIR` | 自动查找 | 运行时指定 SDK 或桥接目录，优先于 `WORKBUDDY_SDK_PATH` |
+| `WORKBUDDY_SDK_PATH` | 未设置 | Windows 上直接指定解包后的 `turing-sdk` 目录，优先于默认桥接模块 |
 | `WORKBUDDY_NODE_BIN` | 自动查找 | macOS / Windows 手动指定子进程 Node.js 路径 |
 | `WORKBUDDY_APP_VERSION` | `5.13.2` | 传给 `sdk.configure()` 的客户端版本号 |
 
 - **会影响国际版 `workbuddy-ai` 吗？** 不会。`site.ai === true` 和 API Key 模式不会进入设备头逻辑，单测里专门校验了请求头不会被改动。
-- **卸载本地运行目录：** 运行 `bash scripts/uninstall-shim.sh`。
+- **如何自定义 Windows 桥接目录？** 将 `WORKBUDDY_TURING_SHIM_DIR` 设为本机专用目录的绝对路径，安装、启动 Magpie 和卸载时保持一致。初次安装请使用空目录，脚本会拒绝覆盖无法识别的非空目录。
+- **Windows 上 SDK 的 `variant` 校验失败怎么办？** 检查 SDK 根目录和 `build\Release` 中的 `turing-sdk-variant.json`。每份现有文件都必须是有效的 JSON，且包含 `"variant": "domestic"`。
+- **如何卸载桥接模块？** 在项目目录运行 `npm run uninstall-shim`。Windows 通过 PowerShell 只移除已识别的桥接文件和 SDK 目录联接，保留其他文件和 WorkBuddy 安装目录。macOS / Linux 调用 `bash scripts/uninstall-shim.sh` 移除整个桥接目录。
 - **跑单元测试（无需安装客户端）：** `npm test`。
-- **跑本机取 token 测试：** `npm run test:live`（只输出 token 前缀、长度和耗时，不会打印完整 token）。
+- **如何运行本机自检？** 运行 `npm run test:live`。成功时 JSON 只包含 `ok`、平台、运行模式、令牌长度、首次获取和缓存命中的耗时。
 
 </details>
 

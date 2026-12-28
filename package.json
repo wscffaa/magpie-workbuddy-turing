@@ -12,13 +12,24 @@
     "opencode.mjs",
     "opencode2.mjs",
     "turing-token.mjs",
+    "windows-client.mjs",
     "turing-worker.cjs",
     "shim/cfpump.c",
+    "shim/winpump.c",
     "shim/index.cjs",
+    "shim/windows.cjs",
+    "shim/sdk.cjs",
     "shim/package.json",
     "scripts/setup-shim.sh",
+    "scripts/setup-shim.ps1",
+    "scripts/shim-dir.ps1",
+    "scripts/setup-shim.mjs",
     "scripts/uninstall-shim.sh",
+    "scripts/uninstall-shim.ps1",
+    "scripts/uninstall-shim.mjs",
     "install.sh",
+    "install.ps1",
+    "test/test-turing.mjs",
     "icon.svg",
     "icon.png",
     "README.md",
@@ -29,9 +40,11 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "NODE_ENV=test node --test test/turing-unit.test.mjs test/served-guard.test.mjs",
+    "test": "node --test test/turing-unit.test.mjs test/served-guard.test.mjs test/windows.test.mjs",
     "test:live": "node test/test-turing.mjs",
-    "setup-shim": "bash scripts/setup-shim.sh"
+    "setup-shim": "node scripts/setup-shim.mjs",
+    "uninstall-shim": "node scripts/uninstall-shim.mjs",
+    "install:win": "powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1"
   },
   "keywords": [
     "magpie",
@@ -42,6 +55,7 @@
     "macos",
     "linux",
     "wsl2",
+    "windows",
     "turing-shield",
     "llm-gateway"
   ],
