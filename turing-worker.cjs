@@ -37,9 +37,17 @@ if (!sdkDir) {
 
 let sdk
 try {
-  sdk = require(sdkDir)
+  // Wine 和 WSL 也运行 Windows Node，只有原生 Windows 宿主会传入已校验的文件路径。
+  sdk = process.platform === 'win32' && process.env.TURING_NATIVE_FILE
+    ? require('./shim/windows.cjs')
+    : require(sdkDir)
 } catch (error) {
   finish(1, { ok: false, reason: 'load-failed', message: String((error && error.message) || error) })
+  return
+}
+
+if (!sdk || typeof sdk !== 'object' || typeof sdk.fetchDeviceToken !== 'function') {
+  finish(1, { ok: false, reason: 'bad-sdk', message: 'loaded module has no fetchDeviceToken()' })
   return
 }
 
@@ -74,13 +82,15 @@ const keychainStorageEnabled = /^(?:1|true)$/i.test((process.env.TURING_KEYCHAIN
 
 const startedAt = Date.now()
 try {
-  sdk.configure(channelId, productName, productVersion, keychainStorageEnabled)
+  if (typeof sdk.configure === 'function') {
+    sdk.configure(channelId, productName, productVersion, keychainStorageEnabled)
+  }
 } catch (error) {
   finish(2, { ok: false, reason: 'configure-failed', message: String((error && error.message) || error), ms: Date.now() - startedAt })
   return
 }
 
-Promise.resolve(sdk.fetchDeviceToken({
+Promise.resolve().then(() => sdk.fetchDeviceToken({
   usingCachedMessage: true,
   includesOutdatedMessage: true,
   includesDeviceInfo: true,

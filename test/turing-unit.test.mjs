@@ -1,11 +1,13 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs"
+import { mkdtempSync, mkdirSync, realpathSync, readFileSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { attachTuringToken, getTuringToken, getTuringStatus, _test } from "../turing-token.mjs"
+import sdk from "../shim/sdk.cjs"
+import { windowsWorkerEnv } from "../windows-client.mjs"
 
 const WORKER_PATH = fileURLToPath(new URL("../turing-worker.cjs", import.meta.url))
 
@@ -180,4 +182,84 @@ test("parseWorkerClose accepts complete TURING_OUT_FILE v3 token even on post-fl
     outFileContent: JSON.stringify({ ok: true, token: "short" }),
   })
   assert.equal(failMalformed.ok, false)
+})
+
+test("Windows SDK discovery accepts build/Release/turing_sdk.node and a root-level addon", () => {
+  const root = mkdtempSync(join(tmpdir(), "wb-turing-native-"))
+  try {
+    assert.equal(sdk.nativeFile(root), "")
+    writeFileSync(join(root, "turing_sdk.node"), "stub")
+    assert.equal(sdk.nativeFile(root), realpathSync(join(root, "turing_sdk.node")))
+
+    const nested = join(root, "nested")
+    mkdirSync(join(nested, "build", "Release"), { recursive: true })
+    writeFileSync(join(nested, "build", "Release", "turing_sdk.node"), "stub")
+    assert.equal(sdk.nativeFile(nested), realpathSync(join(nested, "build", "Release", "turing_sdk.node")))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("isDomesticSdk also checks a root-level variant file", () => {
+  const root = mkdtempSync(join(tmpdir(), "wb-turing-variant-"))
+  try {
+    writeFileSync(join(root, "turing-sdk-variant.json"), JSON.stringify({ variant: "domestic" }))
+    assert.equal(sdk.isDomesticSdk(root), true)
+    writeFileSync(join(root, "turing-sdk-variant.json"), JSON.stringify({ variant: "international" }))
+    assert.equal(sdk.isDomesticSdk(root), false)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("resolveNodeBin prefers WORKBUDDY_NODE_BIN when it exists", () => {
+  const prev = process.env.WORKBUDDY_NODE_BIN
+  try {
+    process.env.WORKBUDDY_NODE_BIN = process.execPath
+    assert.equal(_test.resolveNodeBin(), process.execPath)
+  } finally {
+    if (prev === undefined) delete process.env.WORKBUDDY_NODE_BIN
+    else process.env.WORKBUDDY_NODE_BIN = prev
+  }
+})
+
+test("explicit WORKBUDDY_TURING_SDK_DIR with a native addon resolves", () => {
+  const prev = process.env.WORKBUDDY_TURING_SDK_DIR
+  const prevFile = process.env.WORKBUDDY_DEVICE_TOKEN_FILE
+  const root = mkdtempSync(join(tmpdir(), "wb-turing-dir-"))
+  try {
+    delete process.env.WORKBUDDY_DEVICE_TOKEN_FILE
+    mkdirSync(join(root, "build", "Release"), { recursive: true })
+    writeFileSync(join(root, "build", "Release", "turing_sdk.node"), "stub")
+    process.env.WORKBUDDY_TURING_SDK_DIR = root
+    assert.equal(_test.resolveSdkDir(), root)
+  } finally {
+    if (prevFile !== undefined) process.env.WORKBUDDY_DEVICE_TOKEN_FILE = prevFile
+    if (prev === undefined) delete process.env.WORKBUDDY_TURING_SDK_DIR
+    else process.env.WORKBUDDY_TURING_SDK_DIR = prev
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("a domestic Release marker cannot override a conflicting or broken SDK root marker", t => {
+  const dir = mkdtempSync(join(tmpdir(), "wb-variants-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const release = join(dir, "build", "Release")
+  mkdirSync(release, { recursive: true })
+  writeFileSync(join(release, "turing_sdk.node"), "stub")
+  writeFileSync(join(release, "turing-sdk-variant.json"), JSON.stringify({ variant: "domestic" }))
+  for (const contents of ['{"variant":"international"}', "{broken", "null"]) {
+    writeFileSync(join(dir, "turing-sdk-variant.json"), contents)
+    assert.equal(sdk.isDomesticSdk(dir), false)
+    assert.equal(sdk.isDomesticSdk(release), false)
+  }
+})
+
+test("the native Windows worker receives only its selected SDK and required environment", () => {
+  const env = windowsWorkerEnv({ sdkDir: "selected", nativeFile: "verified-file" })
+  assert.equal(env.TURING_NATIVE_FILE, "verified-file")
+  assert.equal(env.TURING_SDK_DIR, "selected")
+  for (const key of ["WORKBUDDY_APP_PATH", "WORKBUDDY_SDK_PATH", "NODE_OPTIONS", "NODE_PATH", "npm_lifecycle_event"]) {
+    assert.equal(Object.hasOwn(env, key), false)
+  }
 })

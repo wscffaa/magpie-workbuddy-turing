@@ -3,6 +3,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { windowsRuntime, windowsWorkerEnv } from "./windows-client.mjs"
+import winSdk from "./shim/sdk.cjs"
 
 const WORKER_PATH = fileURLToPath(new URL("./turing-worker.cjs", import.meta.url))
 const REFRESH_INTERVAL_MS = 4 * 60 * 1000 // refresh at 4m (before ~5m upstream expiry)
@@ -37,6 +39,15 @@ function disabled() {
 }
 
 function resolveNodeBin() {
+  if (process.platform === "win32") {
+    const bins = [
+      process.env.WORKBUDDY_NODE_BIN,
+      !process.versions.electron && !process.versions.bun && process.execPath,
+      join(process.env.ProgramFiles || "C:\\Program Files", "nodejs", "node.exe"),
+      join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "Programs", "nodejs", "node.exe"),
+    ]
+    return bins.find(bin => bin && (bin === "node.exe" || bin === "node" || existsSync(bin))) || "node.exe"
+  }
   for (const cand of [
     process.env.WORKBUDDY_NODE_BIN,
     "/opt/homebrew/bin/node",
@@ -131,29 +142,12 @@ function loadLinuxRunner() {
   return null
 }
 
-function resolveWin32SdkDir() {
-  const candidates = []
-  const localAppData = process.env.LOCALAPPDATA || ""
-  const programFiles = process.env.ProgramFiles || "C:\\Program Files"
-  for (const base of [
-    localAppData ? join(localAppData, "Programs", "WorkBuddy") : "",
-    join(programFiles, "WorkBuddy"),
-  ]) {
-    if (!base) continue
-    candidates.push(join(base, "resources", "app.asar.unpacked", "native", "turing-sdk"))
-    candidates.push(join(base, "versions", "5.13.2", "resources", "app.asar.unpacked", "native", "turing-sdk"))
-  }
-  for (const c of candidates) {
-    if (existsSync(join(c, "build", "Release", "turing_sdk.node"))) return c
-  }
-  return ""
-}
-
 function resolveRuntime() {
   const tokenFile = (process.env.WORKBUDDY_DEVICE_TOKEN_FILE || "").trim()
   if (tokenFile) {
     return { mode: "file", sdkDir: tokenFile }
   }
+  if (process.platform === "win32") return windowsRuntime(DEFAULT_SHIM_DIRS)
   const envDir = (process.env.WORKBUDDY_TURING_SDK_DIR || "").trim()
   if (envDir) {
     return existsSync(join(envDir, "build", "Release", "turing_sdk.node"))
@@ -168,10 +162,6 @@ function resolveRuntime() {
     if (existsSync(join(dir, "index.cjs")) && existsSync(join(dir, "build", "Release", "turing_sdk.node"))) {
       return { mode: "native", sdkDir: dir }
     }
-  }
-  if (process.platform === "win32") {
-    const winDir = resolveWin32SdkDir()
-    if (winDir) return { mode: "native", sdkDir: winDir }
   }
   if (process.platform !== "darwin" && existsSync(join(DEFAULT_APP_SDK_DIR, "build", "Release", "turing_sdk.node"))) {
     return { mode: "native", sdkDir: DEFAULT_APP_SDK_DIR }
@@ -225,7 +215,7 @@ function spawnWorkerOnce(rt) {
   let outTempDir = ""
   let outFileLinux = ""
   const baseEnv = {
-    ...process.env,
+    ...(rt.nativeFile ? windowsWorkerEnv(rt) : process.env),
     PATH: process.env.PATH || "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
     HOME: process.env.HOME || homedir(),
     TURING_TIMEOUT_MS: String(timeoutMs),
@@ -270,6 +260,7 @@ function spawnWorkerOnce(rt) {
     let stdout = ""
     let stderr = ""
     let outPoll = null
+    let killTimer
     const cleanupOutFile = () => {
       if (outPoll) {
         clearInterval(outPoll)
@@ -290,12 +281,13 @@ function spawnWorkerOnce(rt) {
     try {
       child = spawn(cmd, args, {
         stdio: ["ignore", outFileLinux ? "ignore" : "pipe", "pipe"],
+        windowsHide: true,
         env: baseEnv,
       })
     } catch (e) {
       return done({ tok: "", err: `spawn-failed:${e?.code || e?.message || e}`, structural: true })
     }
-    const killTimer = setTimeout(() => {
+    killTimer = setTimeout(() => {
       try { child.kill("SIGKILL") } catch {}
       done({ tok: "", err: "parent-timeout", structural: false })
     }, timeoutMs + 4000)
@@ -368,7 +360,8 @@ async function spawnWorker() {
     nextRetryAt = Date.now() + FAIL_BACKOFF_MS
     return ""
   }
-  if (!isDomesticSdk(rt.sdkDir)) {
+  const domestic = rt.nativeFile ? winSdk.isDomesticSdk(rt.sdkDir, rt.nativeFile) : isDomesticSdk(rt.sdkDir)
+  if (!domestic) {
     lastError = "sdk-non-domestic"
     nextRetryAt = Date.now() + STRUCTURAL_BACKOFF_MS
     return ""

@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a reproducible bug with the plugin or macOS Turing Shield shim
+description: Report a reproducible bug with the plugin or Turing Shield shim (macOS / Windows)
 title: "[bug]: "
 labels: ["bug"]
 body:
@@ -11,8 +11,8 @@ body:
     id: env
     attributes:
       label: Environment
-      description: macOS version, chip (arm64/x86_64), Node.js version, Magpie version, WorkBuddy.app version
-      placeholder: "macOS 15.x arm64 / Node 22 / Magpie x.y.z / WorkBuddy 5.13.2"
+      description: OS and version (macOS + chip, or Windows + x64), Node.js version, Magpie version, WorkBuddy version
+      placeholder: "macOS 15.x arm64 / Windows 11 x64 / Node 22 / Magpie x.y.z / WorkBuddy 5.13.2"
     validations:
       required: true
   - type: textarea

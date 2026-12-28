@@ -1,4 +1,5 @@
 import { attachTuringToken, getTuringStatus } from "./turing-token.mjs"
+import { installedClientWindows, windowsAppDirs } from "./windows-client.mjs"
 // OpenCode provider plugins for WorkBuddy's plans, Tencent's two builds of
 // WorkBuddy (CodeBuddy's desktop agent):
 //   - workbuddy:    the China build, copilot.tencent.com
@@ -200,8 +201,8 @@ const SITES = {
 // with. A value that isn't a version is ignored. A test run reads no app:
 // its versions are the defaults wherever it runs.
 const VERSION_TEXT = /^\d+\.\d+\.\d+$/
-const APP_BUNDLE = "/Applications/WorkBuddy.app"
-const APP_BUNDLE_AI = "/Applications/WorkBuddy AI.app"
+const APP_BUNDLE = process.platform === "win32" ? windowsAppDirs()[0] : "/Applications/WorkBuddy.app"
+const APP_BUNDLE_AI = process.platform === "win32" ? windowsAppDirs(true)[0] : "/Applications/WorkBuddy AI.app"
 
 // newerVersion says candidate is a strictly newer three-part numeric
 // version than fallback: each part compared as a number, never as text
@@ -215,12 +216,12 @@ function newerVersion(candidate, fallback) {
   return false
 }
 
-// installedClient is the WorkBuddy desktop at root as this Mac has it: the
-// app's CFBundleShortVersionString and its bundled CLI's
-// (@genie/agent-cli) package.json version. {} where it isn't, isn't macOS,
-// or what is there can't be read or isn't a version: the caller falls back
-// to the defaults. Only reads, never writes, and never throws.
+// installedClient reads the local desktop and bundled CLI versions when available.
 function installedClient(root = APP_BUNDLE, platform = process.platform) {
+  if (platform === "win32") {
+    const roots = root === APP_BUNDLE_AI ? windowsAppDirs(true) : root === APP_BUNDLE ? windowsAppDirs() : [root]
+    return installedClientWindows(roots)
+  }
   if (platform !== "darwin") return {}
   const out = {}
   try {

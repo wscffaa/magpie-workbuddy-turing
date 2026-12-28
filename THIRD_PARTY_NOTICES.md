@@ -9,13 +9,13 @@ This repository adapts open-source software under the MIT License and interfaces
 - **License:** MIT License
 - **Files derived from upstream:** `index.mjs`, `opencode.mjs`, `opencode2.mjs`
 - **Summary of modifications in `index.mjs`:**
-  - Added `import { attachTuringToken, getTuringStatus } from "./turing-token.mjs"` at line 1.
-  - Added `await attachTuringToken(site, headers, a)` at 4 outbound request sites: `meterAsked` (line 4706), `liveModels` (line 7072), `speech` (line 7820), and `chat` (line 8119).
-  - Exported `attachTuringToken` and `getTuringStatus` on `_internal` (line 8709).
+  - Added domestic request hooks in `meterAsked`, `liveModels`, `speech` and `chat`, and exposed `attachTuringToken` and `getTuringStatus` on `_internal`.
+  - Delegated Windows desktop and CLI version detection to `windows-client.mjs`.
 
-All other files (`turing-token.mjs`, `turing-worker.cjs`, `shim/*`, `scripts/*`, `install.sh`, `test/*`, graphics, and documentation) are authored for this integration.
+All other files (`windows-client.mjs`, `turing-token.mjs`, `turing-worker.cjs`, `shim/*`, `scripts/*`, `install.sh`, `install.ps1`, `test/*`, graphics, and documentation) are authored for this integration.
 
 ## Runtime-Only External Software (Not Bundled)
 
-- **WorkBuddy Desktop (`WorkBuddy.app`)** — proprietary software published by Tencent, **not** distributed, mirrored, or bundled by this repository. Users must install their own copy separately; `scripts/setup-shim.sh` creates local symlinks only.
+- **WorkBuddy Desktop** — proprietary software published by Tencent, **not** distributed, mirrored, or bundled by this repository. macOS, native Windows and WSL2 use an installed copy. Standalone Linux setup downloads the SDK from Tencent and verifies it locally.
 - **CoreFoundation (`CoreFoundation.framework`)** — Apple macOS system framework linked dynamically on the user's machine during local compilation of `cfpump.node`.
+- **Win32 User32** — Windows system library linked during local compilation of the optional `winpump.node` (`shim/winpump.c`); N-API symbols are resolved dynamically from the running Node host.

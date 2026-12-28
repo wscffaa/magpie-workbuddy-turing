@@ -10,15 +10,15 @@ Contributions that keep this integration clean, minimal, and faithful to upstrea
 
 ## Local Checks
 
-```bash
-npm test
-bash -n install.sh scripts/setup-shim.sh scripts/uninstall-shim.sh
-node --check index.mjs opencode.mjs opencode2.mjs turing-token.mjs turing-worker.cjs shim/index.cjs
-```
+Run `npm test` with Node.js 20 or later. On Windows this also runs isolated tests with synthetic fixtures. No WorkBuddy installation or account is required.
 
-On macOS with domestic `WorkBuddy.app` installed, you can also run:
+Follow the syntax checks in [CI](.github/workflows/ci.yml) before submitting a PR. Run `bash -n` separately for each shell script and `node --check` separately for each JavaScript file.
 
-```bash
+For an optional live check on macOS, Linux x86_64, WSL2 or Windows x64 (experimental), follow the platform prerequisites in [the README](README.md#quick-start) and run the following commands from the repository root.
+
+```sh
 npm run setup-shim
 npm run test:live
 ```
+
+Share only the live test's JSON summary. It reports the platform, mode, token length and timings.
