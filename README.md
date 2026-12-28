@@ -25,6 +25,7 @@
 
   <p>
     <a href="#dec-25-tencent-turing-shield-analysis">Dec 25 Turing Shield Analysis</a> ·
+    <a href="#windows">Windows</a> ·
     <a href="#quick-start">Quick Start</a> ·
     <a href="#what-this-plugin-changes">What Changed</a> ·
     <a href="#faq">FAQ</a> ·
@@ -36,8 +37,6 @@
     <strong>English</strong> | <a href="README.zh.md">中文</a>
   </p>
 </div>
-
-> **Windows** users can follow the [Windows instructions](windows/README.md) and run `windows\安装并登录.cmd` to sign in from a browser. The separate `workbuddy-win` provider uses Tencent's CodeBuddy Agent SDK. The macOS device integration and measurements below apply only to the original plugin.
 
 ---
 
@@ -100,6 +99,16 @@ Starting **December 25, 2026**, domestic WorkBuddy (`workbuddy`) accounts routed
     <img src=".github/assets/arch-light.svg" alt="Request flow: Magpie plugin calls an isolated Node subprocess with CFRunLoop pump linked to local WorkBuddy.app native SDK" width="100%" />
   </picture>
 </div>
+
+## Windows
+
+Install Magpie for Windows, extract the repository into a folder you will keep, and double-click `install.cmd`. The installer registers that folder through `magpie.com` and selects **WorkBuddy account (browser)** for the China build. Review Magpie's sign-in warning before proceeding. Canceling sign-in leaves the plugin installed.
+
+The Windows entry uses the existing `opencode.mjs` and `index.mjs` for both `workbuddy` and `workbuddy-ai`. If another plugin provides those IDs, check the plugin selection in Magpie. The installer leaves other plugins alone.
+
+Check the China account's credit windows with `magpie.com quota workbuddy`. To send a real test request, run `magpie.com provider test workbuddy deepseek-v4.1-flash` with a model the account lists. It may spend credits.
+
+The installer skips the macOS CoreFoundation build and ships no Tencent binaries. The macOS device verification results above apply only to macOS.
 
 ## Quick Start
 

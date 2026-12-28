@@ -25,6 +25,7 @@
 
   <p>
     <a href="#12-月-25-日腾讯图灵盾风控变动分析">12.25 图灵盾分析</a> ·
+    <a href="#windows-安装">Windows 安装</a> ·
     <a href="#快速安装">快速安装</a> ·
     <a href="#这个插件改了什么">改动说明</a> ·
     <a href="#faq">FAQ</a> ·
@@ -36,8 +37,6 @@
     <a href="README.md">English</a> | <strong>中文</strong>
   </p>
 </div>
-
-> **Windows 用户**请先看 [Windows 安装说明](windows/README.md)。双击 `windows\安装并登录.cmd` 即可接入 Magpie。此入口使用腾讯 CodeBuddy Agent SDK 和独立的 `workbuddy-win`，下文的 macOS 图灵盾方案及测试数据不适用于它。
 
 ---
 
@@ -100,6 +99,21 @@
     <img src=".github/assets/arch-light.svg" alt="调用流程：Magpie 插件通过独立 Node 子进程与 CFRunLoop 桥接层调用本机 WorkBuddy.app 原生 SDK" width="100%" />
   </picture>
 </div>
+
+## Windows 安装
+
+安装 Windows 版 Magpie，完整解压仓库并保留目录，然后双击 `install.cmd`。脚本通过 `magpie.com` 将当前目录注册为本地插件，并选择国内版的 **WorkBuddy account (browser)** 登录方式。请先阅读 Magpie 的账号风险提示。取消登录会保留插件，之后可以在供应商页登录。
+
+Windows 使用仓库原有的 `opencode.mjs` 和 `index.mjs`。国内版为 `workbuddy`，国际版为 `workbuddy-ai`，模型、聊天、余额和签到都由原插件处理。若已安装同名供应商的社区插件，请在 Magpie 的插件页确认由哪一个提供服务。安装脚本不会停用其他插件。
+
+在 PowerShell 里可以查看额度或测试国内版模型。下面以 DeepSeek 为例，请换成当前账号可用的模型。测试会发送真实请求，可能消耗积分。
+
+```powershell
+magpie.com quota workbuddy
+magpie.com provider test workbuddy deepseek-v4.1-flash
+```
+
+Windows 安装不编译 macOS 的 CoreFoundation 模块，也不附带腾讯客户端二进制文件。上面的 macOS 图灵盾测试结果不代表 Windows 上的设备验证效果。
 
 ## 快速安装
 

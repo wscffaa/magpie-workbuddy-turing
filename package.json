@@ -19,6 +19,7 @@
     "scripts/setup-shim.sh",
     "scripts/uninstall-shim.sh",
     "install.sh",
+    "install.cmd",
     "icon.svg",
     "icon.png",
     "README.md",
@@ -29,7 +30,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node --test test/turing-unit.test.mjs",
+    "test": "node --test test/turing-unit.test.mjs test/provider.test.mjs",
     "test:live": "node test/test-turing.mjs",
     "setup-shim": "bash scripts/setup-shim.sh"
   },
