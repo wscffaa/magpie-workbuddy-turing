@@ -10,6 +10,7 @@ import sdk from "../shim/sdk.cjs"
 import { windowsWorkerEnv } from "../windows-client.mjs"
 
 const WORKER_PATH = fileURLToPath(new URL("../turing-worker.cjs", import.meta.url))
+const realpath = realpathSync.native || realpathSync
 
 test("international site (workbuddy-ai) is strictly exempt from token attachment", async () => {
   const headers = new Headers({ "X-Machine-ID": "keep-me", "X-Session-ID": "keep-session" })
@@ -189,12 +190,12 @@ test("Windows SDK discovery accepts build/Release/turing_sdk.node and a root-lev
   try {
     assert.equal(sdk.nativeFile(root), "")
     writeFileSync(join(root, "turing_sdk.node"), "stub")
-    assert.equal(sdk.nativeFile(root), realpathSync(join(root, "turing_sdk.node")))
+    assert.equal(sdk.nativeFile(root), realpath(join(root, "turing_sdk.node")))
 
     const nested = join(root, "nested")
     mkdirSync(join(nested, "build", "Release"), { recursive: true })
     writeFileSync(join(nested, "build", "Release", "turing_sdk.node"), "stub")
-    assert.equal(sdk.nativeFile(nested), realpathSync(join(nested, "build", "Release", "turing_sdk.node")))
+    assert.equal(sdk.nativeFile(nested), realpath(join(nested, "build", "Release", "turing_sdk.node")))
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
