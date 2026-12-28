@@ -2,6 +2,8 @@
 
 This document defines what `magpie-workbuddy-turing` touches, what it explicitly refuses to do, and how to roll back cleanly.
 
+The [Windows provider](windows/README.md) uses Tencent's official CodeBuddy Agent SDK for browser sign-in and chat. The SDK manages its own local credentials. Magpie saves only a connection marker. Removing that marker leaves the CLI session in place. The Windows plugin blocks local tool execution and returns requested functions to the calling client. The device-token and shim notes below describe the original macOS plugin.
+
 ## What this plugin does
 
 - Reuses `@magpie-community/opencode-workbuddy-auth@0.2.92` for WorkBuddy CN (`workbuddy`) and WorkBuddy AI (`workbuddy-ai`).

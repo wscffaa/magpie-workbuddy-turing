@@ -37,6 +37,8 @@
   </p>
 </div>
 
+> **Windows** users can follow the [Windows instructions](windows/README.md) and run `windows\安装并登录.cmd` to sign in from a browser. The separate `workbuddy-win` provider uses Tencent's CodeBuddy Agent SDK. The macOS device integration and measurements below apply only to the original plugin.
+
 ---
 
 ## Dec 25 Tencent Turing Shield Analysis

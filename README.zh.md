@@ -37,6 +37,8 @@
   </p>
 </div>
 
+> **Windows 用户**请先看 [Windows 安装说明](windows/README.md)。双击 `windows\安装并登录.cmd` 即可接入 Magpie。此入口使用腾讯 CodeBuddy Agent SDK 和独立的 `workbuddy-win`，下文的 macOS 图灵盾方案及测试数据不适用于它。
+
 ---
 
 ## 12 月 25 日腾讯图灵盾风控变动分析
