@@ -1,6 +1,6 @@
 {
   "name": "magpie-workbuddy-turing-auth",
-  "version": "0.2.91-turing.1",
+  "version": "0.2.92-turing.1",
   "description": "Magpie / OpenCode provider plugin for WorkBuddy CN & WorkBuddy AI with native macOS Turing Shield X-Device-Token support via an isolated Node child process.",
   "type": "module",
   "main": "./opencode.mjs",

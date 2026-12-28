@@ -37,7 +37,7 @@
 ---
 
 > [!IMPORTANT]
-> **来源说明：** 基于官方 [`@magpie-community/opencode-workbuddy-auth@0.2.91`](https://github.com/magpie-community/plugins)（MIT）做最小改动，仅在 `index.mjs` 增加 **4 处出站请求钩子**。本仓库**不打包**任何腾讯闭源二进制、账号凭据或预编译 `.node` 文件，由 `scripts/setup-shim.sh` 在用户本机软链接自己的 `/Applications/WorkBuddy.app`。
+> **来源说明：** 基于官方 [`@magpie-community/opencode-workbuddy-auth@0.2.92`](https://github.com/magpie-community/plugins)（MIT）做最小改动，仅在 `index.mjs` 增加 **4 处出站请求钩子**。本仓库**不打包**任何腾讯闭源二进制、账号凭据或预编译 `.node` 文件，由 `scripts/setup-shim.sh` 在用户本机软链接自己的 `/Applications/WorkBuddy.app`。
 
 ## 为什么需要这个插件
 

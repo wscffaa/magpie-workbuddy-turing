@@ -12,7 +12,7 @@ Use **GitHub Private Vulnerability Reporting** (`Security` tab -> `Report a vuln
 
 ## Supported Versions
 
-Only the latest tagged release on `main` (`0.2.91-turing.x`) receives security fixes.
+Only the latest tagged release on `main` (`0.2.92-turing.x`) receives security fixes.
 
 ## Scope Notes
 

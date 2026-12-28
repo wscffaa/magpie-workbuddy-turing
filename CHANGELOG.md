@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow `<upstream>-turing.<patch>`.
 
+## [0.2.92-turing.1] - 2026-12-28
+
+### Changed
+
+- Synced upstream `@magpie-community/opencode-workbuddy-auth@0.2.92` (`bab2d78e`): bounded recursive `$ref` union folding (`foldRoom` / `folding` / `foldFields` in `objectRoot` and `fitTools`) so multiplying `$defs` tool schemas cannot stall the plugin host.
+- Preserved all 4 surgical domestic `attachTuringToken` call sites (`meterAsked`, `liveModels`, `speech`, `chat`) unchanged.
+
 ## [0.2.91-turing.1] - 2026-12-27
 
 ### Added

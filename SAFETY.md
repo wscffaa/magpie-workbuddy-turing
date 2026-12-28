@@ -4,7 +4,7 @@ This document defines what `magpie-workbuddy-turing` touches, what it explicitly
 
 ## What this plugin does
 
-- Reuses `@magpie-community/opencode-workbuddy-auth@0.2.91` for WorkBuddy CN (`workbuddy`) and WorkBuddy AI (`workbuddy-ai`).
+- Reuses `@magpie-community/opencode-workbuddy-auth@0.2.92` for WorkBuddy CN (`workbuddy`) and WorkBuddy AI (`workbuddy-ai`).
 - On **macOS**, when you explicitly build the local shim via `scripts/setup-shim.sh`, attaches the `X-Device-Token` header minted by your **own locally installed** official `WorkBuddy.app` (`turing_sdk.node`) to four domestic `workbuddy` outbound paths only:
   1. `meterAsked` — billing, quota, and daily check-in POST requests
   2. `liveModels` — `/v3/config` live model discovery
