@@ -9,9 +9,11 @@ import { installedClientWindows } from "../windows-client.mjs"
 
 const repo = fileURLToPath(new URL("../", import.meta.url))
 const windows = process.platform === "win32" ? test : test.skip
+const realpath = realpathSync.native || realpathSync
 
 function tempDir(t) {
-  const root = mkdtempSync(join(tmpdir(), "wb-win-"))
+  const raw = mkdtempSync(join(tmpdir(), "wb-win-"))
+  const root = realpath(raw)
   t.after(() => rmSync(root, { recursive: true, force: true }))
   return root
 }
@@ -32,11 +34,27 @@ function fixture(t) {
   const ps = join(system, "WindowsPowerShell", "v1.0")
   // 仅允许临时目录里的 Magpie 替身，避免测试触及真实用户配置。
   const env = {
-    SystemRoot: process.env.SystemRoot, TEMP: root, TMP: root, USERPROFILE: root,
-    LOCALAPPDATA: join(root, "local"), ProgramFiles: join(root, "programs"),
-    PATH: [root, ps, system].join(";"), PATHEXT: ".COM;.EXE;.BAT;.CMD",
-    WORKBUDDY_APP_PATH: app, WORKBUDDY_TURING_SHIM_DIR: shim, NODE_ENV: "test",
+    SystemRoot: process.env.SystemRoot,
+    WINDIR: process.env.WINDIR || process.env.SystemRoot,
+    SystemDrive: process.env.SystemDrive || "C:",
+    ...(process.env.ComSpec ? { ComSpec: process.env.ComSpec } : {}),
+    ...(process.env.ProgramData ? { ProgramData: process.env.ProgramData } : {}),
+    TEMP: root,
+    TMP: root,
+    USERPROFILE: root,
+    APPDATA: join(root, "appdata"),
+    LOCALAPPDATA: join(root, "local"),
+    ProgramFiles: join(root, "programs"),
+    POWERSHELL_TELEMETRY_OPTOUT: "1",
+    POWERSHELL_UPDATECHECK: "Off",
+    PATH: [root, ps, system].join(";"),
+    PATHEXT: ".COM;.EXE;.BAT;.CMD",
+    WORKBUDDY_APP_PATH: app,
+    WORKBUDDY_TURING_SHIM_DIR: shim,
+    NODE_ENV: "test",
   }
+  mkdirSync(join(root, "appdata"), { recursive: true })
+  mkdirSync(join(root, "local"), { recursive: true })
   write(join(root, "node.cmd"), '@"' + process.execPath + '" %*\r\n')
   write(join(release, "turing_sdk.node"), "offline placeholder")
   write(join(release, "turing-sdk-variant.json"), '{"variant":"domestic"}')
@@ -44,18 +62,18 @@ function fixture(t) {
   write(join(sdk, "index.cjs"), 'module.exports = { isSupported: () => true, fetchDeviceToken() { throw Error("probe only") } }')
 
   function run(bin, args, expected) {
-    const child = spawnSync(bin, args, { cwd: repo, env, encoding: "utf8", timeout: 30000, windowsHide: true })
+    const child = spawnSync(bin, args, { cwd: repo, env, encoding: "utf8", timeout: 90000, windowsHide: true })
     if (child.error) throw child.error
     assert.equal(child.status, expected, child.stdout + child.stderr)
     return child.stdout
   }
   function script(file, expected, ...args) {
-    return run(join(ps, "powershell.exe"), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file, ...args], expected)
+    return run(join(ps, "powershell.exe"), ["-NoLogo", "-NonInteractive", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file, ...args], expected)
   }
   const setup = (expected = 0) => script("scripts/setup-shim.ps1", expected, "-SkipCompile")
   const uninstall = (expected = 0) => script("scripts/uninstall-shim.ps1", expected)
   const probe = (expected = 0) => {
-    env.TURING_NATIVE_FILE ||= realpathSync(join(release, "turing_sdk.node"))
+    env.TURING_NATIVE_FILE ||= realpath(join(release, "turing_sdk.node"))
     return JSON.parse(run(process.execPath, ["turing-worker.cjs", "probe"], expected))
   }
   const resolveSdk = () => run(process.execPath, ["--input-type=module", "-e",
@@ -67,7 +85,7 @@ windows("custom shim, reinstall, probe and uninstall preserve unrelated files an
   const { shim, link, release, sdk, env, setup, uninstall, probe, resolveSdk } = fixture(t)
   setup()
   setup()
-  assert.equal(realpathSync(link), realpathSync(release))
+  assert.equal(realpath(link), realpath(release))
   assert.equal(resolveSdk(), shim)
   env.TURING_SDK_DIR = shim
   assert.equal(probe().supported, true)
@@ -116,7 +134,7 @@ windows("SDK selection honors explicit paths and never reselects a different ins
   env.WORKBUDDY_SDK_PATH = other
   assert.equal(resolveSdk(), other)
   env.TURING_SDK_DIR = other
-  env.TURING_NATIVE_FILE = realpathSync(join(other, "turing_sdk.node"))
+  env.TURING_NATIVE_FILE = realpath(join(other, "turing_sdk.node"))
   assert.match(probe(1).message, /non-domestic/)
   delete env.TURING_NATIVE_FILE
   env.WORKBUDDY_TURING_SDK_DIR = shim
@@ -182,7 +200,7 @@ windows("versioned Windows installs work directly and through the installed junc
   check()
   env.WORKBUDDY_TURING_SHIM_DIR = shim
   setup()
-  assert.equal(realpathSync(link), realpathSync(join(sdk, "build", "Release")))
+  assert.equal(realpath(link), realpath(join(sdk, "build", "Release")))
   assert.equal(resolveSdk(), shim)
   check()
   uninstall()

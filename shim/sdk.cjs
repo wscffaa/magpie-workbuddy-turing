@@ -2,6 +2,7 @@
 
 const fs = require('node:fs')
 const path = require('node:path')
+const realpath = fs.realpathSync.native || fs.realpathSync
 
 function nativeFile(dir) {
   if (!dir) return ''
@@ -16,7 +17,7 @@ function nativeFile(dir) {
     if (!files.length) continue
     const name = files.find(name => name.toLowerCase() === 'turing_sdk.node') || (files.length === 1 && files[0])
     if (!name) throw new Error('Ambiguous WorkBuddy SDK binaries')
-    const file = fs.realpathSync(path.join(folder, name))
+    const file = realpath(path.join(folder, name))
     if (!fs.statSync(file).isFile()) throw new Error('Expected a native WorkBuddy SDK file')
     return file
   }
@@ -53,8 +54,14 @@ function isDomesticSdk(dir, file) {
 function loadSdk(dir) {
   const file = nativeFile(dir)
   if (!file) throw new Error('WorkBuddy SDK binary not found')
-  if (process.env.TURING_NATIVE_FILE && file !== process.env.TURING_NATIVE_FILE) {
-    throw new Error('WorkBuddy SDK changed after validation')
+  if (process.env.TURING_NATIVE_FILE) {
+    let expected = process.env.TURING_NATIVE_FILE
+    try {
+      expected = realpath(expected)
+    } catch {}
+    if (file !== expected) {
+      throw new Error('WorkBuddy SDK changed after validation')
+    }
   }
   if (!isDomesticSdk(dir, file)) throw new Error('Invalid or non-domestic WorkBuddy SDK variant')
   const root = sdkRoot(file)
@@ -70,7 +77,7 @@ function loadSdk(dir) {
   } else if (fs.existsSync(path.join(root, 'index.cjs'))) {
     entry = path.join(root, 'index.cjs')
   }
-  const relative = path.relative(root, fs.realpathSync(entry))
+  const relative = path.relative(root, realpath(entry))
   if (relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) throw new Error('SDK entry outside the selected installation')
   return require(entry)
 }

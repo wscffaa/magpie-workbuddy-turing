@@ -4,18 +4,23 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow `<upstream>-turing.<patch>`.
 
-## [Unreleased]
+## [0.2.92-turing.3] - 2026-12-28
 
 ### Added
 
-- Experimental native Windows x64 support for WorkBuddy CN, including local client version detection, SDK path overrides and an optional Win32 message pump. Token generation with the real Windows SDK remains unverified.
-- PowerShell installation (`install.ps1`) and cleanup of recognized shim files and the SDK junction. `npm run setup-shim` and `npm run uninstall-shim` select the platform scripts.
-- Isolated Windows tests for SDK discovery, setup and removal.
+- Experimental native Windows x64 support for WorkBuddy CN (`#10`), including local client version detection (`app.asar` / unpacked metadata), SDK path overrides, directory junction setup, and an optional Win32 message pump (`shim/winpump.c`).
+- PowerShell installation (`install.ps1`) and cleanup (`scripts/uninstall-shim.ps1`) of recognized shim files and the SDK junction; `npm run setup-shim` and `npm run uninstall-shim` select the platform scripts automatically, plus `windows-latest` CI verification.
+- Isolated Windows unit and PowerShell integration tests (`39` tests total).
+
+### Fixed
+
+- Feature-detected `magpie plugin add --yes` in `install.sh` (`#6`, fixing `#5`) and `install.ps1` so older Magpie CLI builds (`<= 0.1.6651`) fall back cleanly without usage errors.
+- Canonicalized Windows 8.3 short paths (`fs.realpathSync.native`) in `shim/sdk.cjs` so NTFS junction targets and direct SDK paths match consistently on Windows accounts with `>8`-character usernames.
 
 ### Changed
 
-- Native Windows setup and runtime reject invalid, conflicting or non-domestic SDK variant metadata at the SDK root and in `build/Release`.
-- Limit the live test JSON to `ok`, platform, mode, token length and timings.
+- Native Windows setup and runtime reject invalid, conflicting, or non-domestic SDK variant metadata at both the SDK root and `build/Release`.
+- Limit the live test JSON summary (`npm run test:live`) to `ok`, `platform`, `mode`, `tokenLen`, `coldMs`, and `warmMs`.
 
 ## [0.2.92-turing.2] - 2026-12-28
 
