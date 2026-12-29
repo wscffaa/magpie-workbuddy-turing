@@ -1,7 +1,7 @@
 {
   "name": "magpie-workbuddy-turing-auth",
-  "version": "0.2.92-turing.3",
-  "description": "Magpie / OpenCode provider plugin for WorkBuddy CN & WorkBuddy AI with macOS, Linux x86_64 (headless Wine / WSL2), and Windows Turing Shield X-Device-Token support.",
+  "version": "0.2.92-turing.4",
+  "description": "Magpie and OpenCode WorkBuddy provider with WorkBuddy CN Turing Shield SDK support on macOS, Linux (WSL2 and headless Wine), and Windows.",
   "type": "module",
   "main": "./opencode.mjs",
   "exports": {
@@ -40,7 +40,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node --test test/turing-unit.test.mjs test/served-guard.test.mjs test/windows.test.mjs",
+    "test": "node --test test/turing-unit.test.mjs test/served-guard.test.mjs test/windows.test.mjs test/skill-plugin.test.mjs",
     "test:live": "node test/test-turing.mjs",
     "setup-shim": "node scripts/setup-shim.mjs",
     "uninstall-shim": "node scripts/uninstall-shim.mjs",

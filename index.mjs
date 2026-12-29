@@ -408,17 +408,30 @@ class WBError extends Error {
 
 // call makes a request of WorkBuddy's plugin API, which answers
 // {code, msg, data}; a code but 0 is an error.
-async function call(site, method, path, headers = {}, body, signal = AbortSignal.timeout(30000)) {
+async function call(site, method, path, headers = {}, body, signal = AbortSignal.timeout(30000), account) {
+  const reqHeaders = {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+    "User-Agent": "WorkBuddy/" + appOf(site),
+    ...headers,
+  }
+  const route = path.split("?", 1)[0]
+  const domain = String(headers["X-Domain"] ?? "").trim().toLowerCase()
+  let attached = false
+  // Keep the device token on the CN OAuth gateway.
+  if (site === SITES.workbuddy && account?.source !== "key" &&
+      (!domain || domain === "www.workbuddy.cn" || domain === "copilot.tencent.com") &&
+      (route === "/v2/plugin/auth/state" || route === "/v2/plugin/auth/token" ||
+       route === "/v2/plugin/auth/token/refresh" || route === "/v2/plugin/login/account")) {
+    attached = await attachTuringToken(site, reqHeaders, account, signal)
+    signal?.throwIfAborted()
+  }
   const res = await fetch(site.endpoint + path, {
     method,
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json",
-      "User-Agent": "WorkBuddy/" + appOf(site),
-      ...headers,
-    },
+    headers: reqHeaders,
     body: body === undefined ? undefined : JSON.stringify(body),
     signal,
+    ...(attached ? { redirect: "error" } : {}),
   })
   const text = await res.text()
   let env = {}
@@ -827,7 +840,7 @@ function spend(site, a, save, key, said) {
         "X-Auth-Refresh-Source": "plugin",
         "X-Domain": domainOf(site, a),
         ...enterpriseHeaders(a),
-      }, {}).catch((e) => {
+      }, {}, undefined, a).catch((e) => {
         if (e instanceof WBError) {
           noted(failed, key, { n: (failed.get(key)?.n ?? 0) + 1, e })
           if (signInUnsure(e)) unsureRefused(key, e)
@@ -8956,4 +8969,4 @@ export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { servedGuard, modelSwapped, SERVED_ALIASES, swappedBlocked, attachTuringToken, getTuringStatus, answeredAt, refusedAt, refusedAnew, agedTurns, checkinRefused, OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, APP_BUNDLE_AI, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, LISTS_KEPT, CHAT_SETTLES, repriced, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, unechoed, echoText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, signInUnsure, unsure, failed, UNSURE_MOST, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX, KIMI_WINDOW_AI, AI_WINDOWS }
+export const _internal = { servedGuard, modelSwapped, SERVED_ALIASES, swappedBlocked, attachTuringToken, getTuringStatus, call, spend, answeredAt, refusedAt, refusedAnew, agedTurns, checkinRefused, OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, invalidAt, invalidKey, keepInvalid, dropInvalid, tokenDigest, readState, stateFile, installedClient, clientVersionOf, CLIENT_VERSIONS, APP_BUNDLE, APP_BUNDLE_AI, appOf, cliOf, buildOf, checkinAgent, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, normalizeParts, FILE_TEXT_MAX, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, LISTS_KEPT, CHAT_SETTLES, repriced, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, undsml, dsmlText, unechoed, echoText, offersTools, DSML_CUT, CUT_SHORT, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, refusedSignIn, signInGone, signInUnsure, unsure, failed, UNSURE_MOST, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX, KIMI_WINDOW_AI, AI_WINDOWS }

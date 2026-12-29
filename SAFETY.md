@@ -6,18 +6,19 @@ This document defines what `magpie-workbuddy-turing` touches, what it explicitly
 
 - Reuses `@magpie-community/opencode-workbuddy-auth@0.2.92` for WorkBuddy CN (`workbuddy`) and WorkBuddy AI (`workbuddy-ai`).
 - Uses `scripts/setup-shim.sh` on **macOS** and **Linux `x86_64` / WSL2**. On **native Windows x64 (experimental)**, `scripts\setup-shim.ps1` links the installed WorkBuddy CN SDK, which the worker can also load directly. `WORKBUDDY_DEVICE_TOKEN_FILE` takes precedence over all SDK settings at runtime.
-- Attaches `X-Device-Token` only to four domestic `workbuddy` paths.
+- Attaches `X-Device-Token` through five domestic `workbuddy` hooks.
   1. `meterAsked` — billing, quota, and daily check-in POST requests
   2. `liveModels` — `/v3/config` live model discovery
   3. `speech` — speech / transcription POST requests
   4. `chat` — chat completion requests
+  5. `call` — OAuth sign-in and refresh on the domestic gateway. Requests carrying the device token reject redirects.
 - Strips mutually exclusive `X-Machine-ID` and `X-Session-ID` headers **only when** a valid domestic `X-Device-Token` is attached.
 - Runs the native SDK inside a short-lived, isolated child Node.js process (`turing-worker.cjs`) with a 15s watchdog and 4m in-memory token cache (5m hard expiry, single-flight deduplication).
 
 ## What this plugin never does
 
 - **Zero proprietary redistribution:** Does **not** bundle `turing_sdk.node`, `TuringShieldSDK.dll`, `turing-sdk-variant.json`, or any precompiled `.node`/`.dll`/`.exe` binary in git or releases. On Linux `x86_64`, `scripts/setup-shim.sh` fetches the official package directly from Tencent's update endpoint (`copilot.tencent.com/v2/update`) and verifies its SHA-256 on your own machine.
-- **Zero telemetry or long-lived token files:** Device tokens stay in memory only (on Linux Wine mode, a single-use `0700` temp directory file is unlinked immediately before `spawnWorker` resolves); nothing is sent to any third-party host.
+- **Zero telemetry or persistent token writes:** The plugin holds device tokens in memory and deletes the temporary Wine handoff file after reading it. The optional read-only `WORKBUDDY_DEVICE_TOKEN_FILE` input takes a regular file up to 64 KiB including its JSON envelope. The plugin leaves its production and rotation to the configured producer.
 - **Zero international contamination:** `workbuddy-ai` (`site.ai === true`) and API-key sessions (`source === "key"`) are strictly exempt from device-token attachment.
 - **Fail-closed variant check:** If `turing-sdk-variant.json` is present and not `"domestic"`, or if the JSON is corrupt, the worker refuses to mint a token. On native Windows, setup and runtime check both the SDK root and `build/Release`. Every variant file present must specify `"variant": "domestic"`.
 - **No modifications to installed WorkBuddy clients.** The macOS shim uses symlinks and a locally compiled `cfpump.node`. The Windows shim uses a directory junction and an optional `winpump.node`. Keep `WORKBUDDY_TURING_SHIM_DIR` separate from WorkBuddy. Windows setup refuses to overwrite an unrecognized nonempty directory.

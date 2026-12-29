@@ -39,6 +39,7 @@ jobs:
           node --check shim/windows.cjs
           node --check windows-client.mjs
           node --check test/test-turing.mjs
+          node --check test/skill-plugin.test.mjs
           node --check scripts/setup-shim.mjs
           node --check scripts/uninstall-shim.mjs
 
@@ -53,11 +54,11 @@ jobs:
 
       - name: Ensure no proprietary native binaries are committed
         run: |
-          if find . -path ./.git -prune -o -name '*.node' -print | grep -q .; then
-            echo "error: compiled .node binary found in repository" >&2
+          if find . -path ./.git -prune -o -type f \( -iname '*.node' -o -iname '*.dll' -o -iname '*.dylib' -o -iname '*.exe' \) -print -quit | grep -q .; then
+            echo "error: native binary found in repository" >&2
             exit 1
           fi
-          echo "OK: zero .node binaries in repository"
+          echo "OK: zero .node, .dll, .dylib, and .exe files in repository"
 
   compile-shim-macos:
     runs-on: macos-latest
@@ -91,7 +92,7 @@ jobs:
       - name: Check JS syntax
         shell: pwsh
         run: |
-          foreach ($f in @("index.mjs","opencode.mjs","opencode2.mjs","turing-token.mjs","turing-worker.cjs","shim/index.cjs","shim/sdk.cjs","shim/windows.cjs","windows-client.mjs","test/test-turing.mjs","scripts/setup-shim.mjs","scripts/uninstall-shim.mjs")) {
+          foreach ($f in @("index.mjs","opencode.mjs","opencode2.mjs","turing-token.mjs","turing-worker.cjs","shim/index.cjs","shim/sdk.cjs","shim/windows.cjs","windows-client.mjs","test/test-turing.mjs","test/skill-plugin.test.mjs","scripts/setup-shim.mjs","scripts/uninstall-shim.mjs")) {
             node --check $f
             if ($LASTEXITCODE -ne 0) { exit 1 }
           }
@@ -115,12 +116,12 @@ jobs:
       - name: Ensure no proprietary native binaries are committed
         shell: pwsh
         run: |
-          $found = Get-ChildItem -Recurse -Filter *.node -File | Where-Object { $_.FullName -notmatch '\\.git\\' }
+          $found = Get-ChildItem -Recurse -File | Where-Object { $_.FullName -notmatch '\\.git\\' -and $_.Extension -in '.node','.dll','.dylib','.exe' }
           if ($found) {
-            Write-Error "compiled .node binary found in repository"
+            Write-Error "native binary found in repository"
             exit 1
           }
-          Write-Host "OK: zero .node binaries in repository"
+          Write-Host "OK: zero .node, .dll, .dylib, and .exe files in repository"
 
       - name: Verify winpump.c compiles cleanly on Windows
         shell: pwsh

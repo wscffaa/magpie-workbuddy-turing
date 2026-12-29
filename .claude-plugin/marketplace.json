@@ -1,0 +1,25 @@
+{
+  "name": "magpie-workbuddy-turing-marketplace",
+  "owner": {
+    "name": "wscffaa",
+    "email": "wscffaa@users.noreply.github.com"
+  },
+  "metadata": {
+    "description": "WorkBuddy CN Turing Shield SDK setup and troubleshooting for Magpie.",
+    "version": "0.2.92-turing.4"
+  },
+  "plugins": [
+    {
+      "name": "magpie-workbuddy-turing",
+      "version": "0.2.92-turing.4",
+      "description": "Install and verify WorkBuddy CN Turing Shield SDK support in Magpie across macOS, Linux and Windows.",
+      "author": {
+        "name": "wscffaa",
+        "email": "wscffaa@users.noreply.github.com"
+      },
+      "source": "./",
+      "skills": ["./skills/magpie-workbuddy-turing"],
+      "license": "MIT"
+    }
+  ]
+}

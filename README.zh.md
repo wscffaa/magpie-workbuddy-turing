@@ -28,6 +28,7 @@
   <p>
     <a href="#12-月-25-日腾讯图灵盾风控变动分析">12.25 图灵盾分析</a> ·
     <a href="#快速安装">快速安装</a> ·
+    <a href="#agent-skill-与一键发给-ai-安装">Agent Skill</a> ·
     <a href="#这个插件改了什么">改动说明</a> ·
     <a href="#faq">FAQ</a> ·
     <a href="SAFETY.md">安全说明</a> ·
@@ -54,6 +55,8 @@
    - **一次性 Refresh Token 被多处同时刷新：** WorkBuddy 的 refresh token 用一次就作废。如果同一个国内号同时登在 Magpie 和官方桌面端、DeepSeek Harness（DSH），或者同时开着共用 `plugin-auth.json` 的旧版签到插件（例如发 `WorkBuddy/5.9.3` 旧 UA 的 `WorkBuddy Plus`），两边一并发刷新就会触发 `12153` 整条登录作废。
    - **同 IP 高频扫额度与单号请求过密：** 默认每 3 分钟把所有账号的 `/billing/meter` 扫一遍，加上单号不限速连续请求（超过 20 次/分钟），很容易触发限流；刚掉线就批量秒重登还可能从 `401` 升级成 `11140` 冻结积分。
 
+国内版网关在 12 月 25 日收紧校验后，从 OAuth 登录和续期就需要设备令牌。插件在首次聊天或查额度之前，就会在这几条认证请求中附加令牌。
+
 <details>
 <summary><strong>排查时顺手试过、确认走不通的 3 条路</strong></summary>
 
@@ -79,7 +82,7 @@
 </table>
 
 > [!IMPORTANT]
-> 本项目基于官方 [`@magpie-community/opencode-workbuddy-auth@0.2.92`](https://github.com/magpie-community/plugins)（MIT）修改，只在 `index.mjs` 里加了 4 处国内请求头注入调用。本仓库**不包含**任何腾讯客户端 `.node` / `.dll` 文件或账号数据。
+> 本项目基于官方 [`@magpie-community/opencode-workbuddy-auth@0.2.92`](https://github.com/magpie-community/plugins)（MIT）修改，只在 `index.mjs` 里加了 5 处国内请求头注入调用。本仓库**不包含**任何腾讯客户端 `.node` / `.dll` 文件或账号数据。
 
 ## 这个插件改了什么
 
@@ -87,7 +90,7 @@
 |---|---|
 | **支持 macOS + Linux (`x86_64` / WSL2)** | Mac 用 `shim/cfpump.c` 推 `CFRunLoopRunInMode`；WSL2 直连宿主机 Windows SDK；纯 Linux `x86_64` 通过无头 `wine64` + 一次性临时文件回传调用官方 `win32-x64` SDK（Ubuntu 24.04 实测签发 1,130+ 字符 `v3:...` token） |
 | **原生 Windows x64（实验性）** | 自动识别本机 WorkBuddy 客户端版本和国内版 SDK，可选编译 Win32 消息泵 `shim/winpump.c` |
-| **只改国内版 4 处请求** | 只在 `workbuddy` 国内版的查额度/签到（`meterAsked`）、`/v3/config`、语音（`speech`）和聊天（`chat`）请求里补上 `X-Device-Token`，并去掉冲突的 `X-Machine-ID` / `X-Session-ID` |
+| **国内版 5 处请求钩子** | 在 OAuth 登录和续期（`call`）、查额度和签到（`meterAsked`）、`/v3/config`、语音和聊天请求中附加 `X-Device-Token`，并在附加令牌时去掉冲突的 `X-Machine-ID` / `X-Session-ID`。 |
 | **国际版保持原样** | 国际版 `workbuddy-ai` 和 API Key 模式直接跳过这段逻辑；如果检测到 SDK 不是 `domestic` 国内版也会直接停用，两边能在同一个插件里一起用 |
 | **内存缓存 4 分钟** | 拿到的设备 token 只在内存里缓存 4 分钟（最多不超过 5 分钟，不长期落盘，并发请求只取一次），子进程带超时保护 |
 | **跟进官方 `0.2.92`** | 已同步官方 `0.2.92` 对复杂工具参数 `$ref` 递归展开的限流修复，避免畸形工具定义卡住插件进程 |
@@ -104,6 +107,8 @@
   </picture>
 </div>
 
+在 Linux 上，WSL2 直接调用宿主机的 Windows SDK，纯 `x86_64` 通过 Wine 调用校验过的 SDK，`arm64` 或容器可以挂载由授权服务提供的设备令牌文件。
+
 ## 快速安装
 
 ### 1. macOS（`arm64` / `x86_64`）
@@ -116,15 +121,19 @@ cd magpie-workbuddy-turing
 bash install.sh
 ```
 
-### 2. Linux 服务器 / 桌面（Ubuntu / Debian `x86_64` 及 WSL2）
+### 2. Linux（WSL2、纯 `x86_64` 和令牌文件）
 
-- **WSL2：** 若宿主机 Windows 已安装国内版 `WorkBuddy` 与 Node.js，直接跑下面 `bash install.sh` 会自动识别 `/mnt/c` 并走原生跨界调用，**不需要装 Wine**。
-- **纯无头 Linux `x86_64`（VPS / Ubuntu / Debian）：** 先装好 `wine64` 与 `p7zip-full`，再跑 `bash install.sh`（脚本会自动向腾讯官方接口校验拉取 2 MB SDK 与官方 `node.exe`，跑完自动删掉临时安装包）：
+- **WSL2**　先在 Windows 宿主机安装国内版 WorkBuddy 和 `node.exe`。把仓库克隆到 `/mnt/c` 下，再运行 `bash install.sh`。WSL2 会直接调用 Windows SDK，无需 Wine。
+- **纯无头 Linux `x86_64`（推荐）**　安装 `wine64` 和 `p7zip-full`，再运行 `bash install.sh`。脚本校验官方安装包与官方 `node.exe` 的 SHA-256，并从安装包提取约 2 MB 的 SDK。子进程通过原子文件回传 SDK 签发的 `v3:...` 令牌。
+- **Linux `arm64` 或容器**　在 Magpie 进程的环境中把 `WORKBUDDY_DEVICE_TOKEN_FILE` 指向只读挂载的 SDK 签发令牌文件。支持纯文本 `v3:...` 或 `{"token":"v3:..."}` JSON，整个文件上限为 64 KiB。
+
+纯 Ubuntu 或 Debian `x86_64` 先安装以下依赖。
 
 ```bash
-# Ubuntu / Debian 纯 Linux x86_64 先装依赖（WSL2 已装 Windows 版可跳过这行）：
 sudo apt-get update && sudo apt-get install -y wine64 p7zip-full curl unzip python3
+```
 
+```bash
 git clone https://github.com/wscffaa/magpie-workbuddy-turing.git
 cd magpie-workbuddy-turing
 bash install.sh
@@ -137,12 +146,11 @@ bash install.sh
 ```powershell
 git clone https://github.com/wscffaa/magpie-workbuddy-turing.git
 cd magpie-workbuddy-turing
-# 自定义安装位置时，取消下一行注释并指向包含 resources 的目录
 # $env:WORKBUDDY_APP_PATH = 'D:\Apps\WorkBuddy'
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-`install.ps1` 安装桥接模块，将插件添加到 Magpie，然后运行本机自检。只安装桥接模块可运行 `npm run setup-shim`。脚本通过目录联接指向 `resources\app.asar.unpacked\native\turing-sdk` 下的原生模块。检测到 MSVC 或 `clang-cl` 时会编译可选的 `winpump.node`，没有编译器时由 Node 子进程直接调用 SDK。
+`install.ps1` 安装桥接模块，将插件添加到 Magpie，然后运行本机自检。使用自定义安装路径时，把 `WORKBUDDY_APP_PATH` 设为包含 `resources` 的目录。只安装桥接模块可运行 `npm run setup-shim`。脚本通过目录联接指向 `resources\app.asar.unpacked\native\turing-sdk` 下的原生模块。检测到 MSVC 或 `clang-cl` 时会编译可选的 `winpump.node`，没有编译器时由 Node 子进程直接调用 SDK。
 
 ### 所有平台
 
@@ -152,16 +160,32 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 magpie plugin off @magpie-community/opencode-workbuddy-auth
 ```
 
-## Copy-to-Agent
+## Agent Skill 与一键发给 AI 安装
 
-如果平时用 Claude Code、Codex、Antigravity 或 Cursor，直接把下面这段话发给它就能在 Mac 或 Linux 上自动装好并跑完检查：
+用 Skills CLI 安装[跨平台技能](skills/magpie-workbuddy-turing/SKILL.md)，或在 Claude Code 中添加 marketplace。
+
+```bash
+npx skills add wscffaa/magpie-workbuddy-turing
+```
 
 ```text
-在这台机器（macOS 或 Linux x86_64 / WSL2）上把 wscffaa/magpie-workbuddy-turing 装到 Magpie：
-1. 检查当前系统：macOS 确认 /Applications/WorkBuddy.app、node (>=20)、clang 可用；纯 Linux x86_64 确认 node (>=20)、python3、wine64、7z、curl、unzip 可用。
-2. 克隆 https://github.com/wscffaa/magpie-workbuddy-turing 到 ~/.local/share/magpie-workbuddy-turing 并执行 `bash install.sh`。
-3. 在 Magpie 里停用官方原版 @magpie-community/opencode-workbuddy-auth 插件。
-4. 贴出 `npm run test:live` 的 JSON 检查结果，不要读取或打印任何账号登录 token。
+/plugin marketplace add wscffaa/magpie-workbuddy-turing
+```
+
+在 Claude Code 2.1.275 或更新版本中，也可以一步完成安装。
+
+```text
+/plugin install magpie-workbuddy-turing --marketplace wscffaa/magpie-workbuddy-turing
+```
+
+也可以直接把下面的提示词发给编码 Agent，请它按本机平台安装并验证。
+
+```text
+请把 wscffaa/magpie-workbuddy-turing 安装到 Magpie。先确认系统平台、Node.js 20+ 和目标 Magpie 实例。
+1. macOS：确认 /Applications/WorkBuddy.app 是国内版，且 clang 可用。WSL2：确认 Windows 宿主机已安装国内版 WorkBuddy 和 node.exe，并把仓库克隆到 /mnt/c 下。独立 Linux x86_64：检查 wine64、7z、curl、unzip 和 python3。这三种环境都运行 bash install.sh。
+2. 原生 Windows x64：使用国内版 WorkBuddy 和 x64 Node.js，运行 install.ps1，报告 SDK 或目录联接错误。Linux arm64 或容器：把 WORKBUDDY_DEVICE_TOKEN_FILE 指向只读挂载的 SDK 签发令牌文件，文件不得超过 64 KiB。
+3. 在同一个 Magpie 实例里运行 magpie plugin off @magpie-community/opencode-workbuddy-auth，停用原版插件。
+4. 运行 npm test 和 npm run test:live，用中文报告通过状态和耗时。输出中不要包含账号令牌或设备令牌。
 ```
 
 ## 日常防掉线设置建议
@@ -183,7 +207,7 @@ magpie plugin off @magpie-community/opencode-workbuddy-auth
 | `MAGPIE_WORKBUDDY_DEVICE_TOKEN` | 开启 | 设为 `0` / `false` / `off` 可临时关闭 `X-Device-Token` 注入 |
 | `WORKBUDDY_APP_PATH` | macOS 为 `/Applications/WorkBuddy.app`，Windows 自动查找 | 国内版 WorkBuddy 安装根目录，例如 `%LOCALAPPDATA%\Programs\WorkBuddy` |
 | `WORKBUDDY_TURING_SHIM_DIR` | macOS / Linux 为 `~/.local/share/magpie-workbuddy-turing-shim`，Windows 为 `%LOCALAPPDATA%\magpie-workbuddy-turing-shim` | 安装、运行和卸载时使用的桥接模块专用目录 |
-| `WORKBUDDY_DEVICE_TOKEN_FILE` | 未设置 | 运行时优先于所有 SDK 设置。Linux `arm64` 或容器环境下读取外部同步的 token 文件（支持纯文本 `v3:...` 或 `{"token":"v3:..."}` JSON） |
+| `WORKBUDDY_DEVICE_TOKEN_FILE` | 未设置 | 运行时优先于所有 SDK 设置。Linux `arm64` 或容器环境下读取外部同步的 token 文件（支持纯文本 `v3:...` 或 `{"token":"v3:..."}` JSON，上限 64 KiB） |
 | `WORKBUDDY_WINE_BIN` | 自动查找 | Linux `x86_64` 手动指定 `wine64` 可执行文件路径 |
 | `WORKBUDDY_TURING_SDK_DIR` | 自动查找 | 运行时指定 SDK 或桥接目录，优先于 `WORKBUDDY_SDK_PATH` |
 | `WORKBUDDY_SDK_PATH` | 未设置 | Windows 上直接指定解包后的 `turing-sdk` 目录，优先于默认桥接模块 |
@@ -191,6 +215,8 @@ magpie plugin off @magpie-community/opencode-workbuddy-auth
 | `WORKBUDDY_APP_VERSION` | `5.13.2` | 传给 `sdk.configure()` 的客户端版本号 |
 
 - **会影响国际版 `workbuddy-ai` 吗？** 不会。`site.ai === true` 和 API Key 模式不会进入设备头逻辑，单测里专门校验了请求头不会被改动。
+- **哪些 OAuth 请求会携带令牌？** 在国内版网关，`call()` 会在 `/v2/plugin/auth/state`、`/v2/plugin/auth/token`、`/v2/plugin/auth/token/refresh` 和 `/v2/plugin/login/account` 中附加令牌。缺少本地 SDK 时，仍会发出原本的请求。
+- **遇到 `token-file-invalid-size`？** 检查挂载的是普通文件，大小介于 1 和 65,536 字节。JSON 封装和空白字符都计入文件大小。
 - **如何自定义 Windows 桥接目录？** 将 `WORKBUDDY_TURING_SHIM_DIR` 设为本机专用目录的绝对路径，安装、启动 Magpie 和卸载时保持一致。初次安装请使用空目录，脚本会拒绝覆盖无法识别的非空目录。
 - **Windows 上 SDK 的 `variant` 校验失败怎么办？** 检查 SDK 根目录和 `build\Release` 中的 `turing-sdk-variant.json`。每份现有文件都必须是有效的 JSON，且包含 `"variant": "domestic"`。
 - **如何卸载桥接模块？** 在项目目录运行 `npm run uninstall-shim`。Windows 通过 PowerShell 只移除已识别的桥接文件和 SDK 目录联接，保留其他文件和 WorkBuddy 安装目录。macOS / Linux 调用 `bash scripts/uninstall-shim.sh` 移除整个桥接目录。

@@ -71,11 +71,12 @@ try_setup_wsl() {
     return 1
   fi
 
+  local win_users="/mnt/c/Users"
   local win_node="${WORKBUDDY_WIN_NODE_EXE:-}"
   if [[ -z "$win_node" ]]; then
     for cand in \
       "/mnt/c/Program Files/nodejs/node.exe" \
-      /mnt/c/Users/*/AppData/Local/Programs/nodejs/node.exe; do
+      "$win_users"/*/AppData/Local/Programs/nodejs/node.exe; do
       if [[ -f "$cand" ]]; then
         win_node="$cand"
         break
@@ -87,8 +88,8 @@ try_setup_wsl() {
   local win_sdk="${WORKBUDDY_WIN_SDK_DIR:-}"
   if [[ -z "$win_sdk" ]]; then
     for cand in \
-      /mnt/c/Users/*/AppData/Local/Programs/WorkBuddy/resources/app.asar.unpacked/native/turing-sdk \
-      /mnt/c/Users/*/AppData/Local/Programs/WorkBuddy/versions/*/resources/app.asar.unpacked/native/turing-sdk \
+      "$win_users"/*/AppData/Local/Programs/WorkBuddy/resources/app.asar.unpacked/native/turing-sdk \
+      "$win_users"/*/AppData/Local/Programs/WorkBuddy/versions/*/resources/app.asar.unpacked/native/turing-sdk \
       "/mnt/c/Program Files/WorkBuddy/resources/app.asar.unpacked/native/turing-sdk" \
       "/mnt/c/Program Files/WorkBuddy/versions"/*/resources/app.asar.unpacked/native/turing-sdk; do
       if [[ -f "$cand/build/Release/turing_sdk.node" ]]; then

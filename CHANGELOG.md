@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow `<upstream>-turing.<patch>`.
 
+## [0.2.92-turing.4] - 2026-12-29
+
+### Added
+
+- Cross-host installation and troubleshooting skill for Magpie, with a Claude Code marketplace manifest and CI checks for the skill, plugin and npm archive.
+
+### Fixed
+
+- Attach the SDK-issued device token on WorkBuddy CN OAuth sign-in and refresh requests to the domestic gateway. Credit to @flyfeel for [PR #14](https://github.com/wscffaa/magpie-workbuddy-turing/pull/14).
+- Accept device-token files up to 64 KiB. Bound reads and worker output, and let a cancelled request leave the shared token acquisition.
+
 ## [0.2.92-turing.3] - 2026-12-28
 
 ### Added
