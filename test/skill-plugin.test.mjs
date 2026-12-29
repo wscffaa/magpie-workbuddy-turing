@@ -1,8 +1,9 @@
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
-import { readFileSync } from "node:fs"
-import { posix } from "node:path"
-import { fileURLToPath } from "node:url"
+import { execFileSync, spawnSync } from "node:child_process"
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { delimiter, dirname, isAbsolute, join, posix, relative, sep } from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import test from "node:test"
 
 const root = new URL("../", import.meta.url)
@@ -22,6 +23,70 @@ test("agent skill has valid folded frontmatter and covers the cross-host install
     assert.ok(document.includes(term), `skill missing ${term}`)
   }
   assert.doesNotMatch(document, /\/Users\//)
+})
+
+test("standalone skill links resolve inside the distributed skill or on the web", (t) => {
+  const temp = mkdtempSync(join(tmpdir(), "wb-standalone-skill-"))
+  t.after(() => rmSync(temp, { recursive: true, force: true }))
+  const skillDir = join(temp, name)
+  cpSync(new URL(skill, root), skillDir, { recursive: true })
+  const skillFile = join(skillDir, "SKILL.md")
+  const document = readFileSync(skillFile, "utf8")
+  const links = [
+    ...document.matchAll(/\]\(\s*(?:<([^>]+)>|([^\s)]+))/g),
+    ...document.matchAll(/^ {0,3}\[[^\]]+\]:\s*(?:<([^>]+)>|(\S+))/gm),
+  ]
+  for (const [, angled, bare] of links) {
+    const link = angled ?? bare
+    if (/^(?:https?:\/\/|#)/i.test(link)) continue
+    const target = fileURLToPath(new URL(link, pathToFileURL(skillFile)))
+    const portablePath = relative(skillDir, target)
+    assert.ok(portablePath !== ".." && !portablePath.startsWith(`..${sep}`) && !isAbsolute(portablePath), `skill link escapes the distributed folder: ${link}`)
+    assert.ok(existsSync(target), `missing standalone skill link target: ${link}`)
+    const realTarget = relative(realpathSync(skillDir), realpathSync(target))
+    assert.ok(realTarget !== ".." && !realTarget.startsWith(`..${sep}`) && !isAbsolute(realTarget), `skill link resolves outside the distributed folder: ${link}`)
+  }
+})
+
+test("Bash installer adds the provider and self-tests the token file without local SDK setup", { skip: process.platform === "win32" }, (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), "wb-file-install-"))
+  t.after(() => rmSync(fixture, { recursive: true, force: true }))
+  const checkout = join(fixture, "provider checkout")
+  const bin = join(fixture, "bin")
+  const tokenFile = join(fixture, "device token.txt")
+  const received = join(fixture, "magpie-args")
+  for (const dir of ["scripts", "shim", "test"]) mkdirSync(join(checkout, dir), { recursive: true })
+  mkdirSync(bin)
+  for (const file of ["install.sh", "turing-token.mjs", "windows-client.mjs", "shim/sdk.cjs", "test/test-turing.mjs"]) {
+    copyFileSync(new URL(file, root), join(checkout, file))
+  }
+  writeFileSync(join(checkout, "scripts", "setup-shim.sh"), "echo 'unexpected SDK setup' >&2\nexit 97\n")
+  writeFileSync(join(bin, "magpie"), `#!/bin/sh
+if [ "$1 $2" = 'plugin --help' ]; then
+  echo 'plugin add --yes'
+else
+  printf '%s\\n' "$@" > "$WB_TEST_MAGPIE_ARGS"
+fi
+`, { mode: 0o700 })
+  writeFileSync(tokenFile, "v3:" + "F".repeat(1050), { mode: 0o600 })
+  const run = spawnSync("/bin/bash", [join(checkout, "install.sh")], {
+    cwd: fixture,
+    encoding: "utf8",
+    timeout: 15_000,
+    env: {
+      PATH: [bin, dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter),
+      WORKBUDDY_DEVICE_TOKEN_FILE: tokenFile,
+      WB_TEST_MAGPIE_ARGS: received,
+    },
+  })
+  assert.ifError(run.error)
+  assert.equal(run.status, 0, run.stderr)
+  assert.match(run.stdout, /External token-file mode: skipping local SDK shim setup/)
+  assert.deepEqual(readFileSync(received, "utf8").trimEnd().split("\n"), ["plugin", "add", "--yes", realpathSync(checkout)])
+  const selfTest = JSON.parse(run.stdout.trimEnd().split("\n").at(-1))
+  assert.equal(selfTest.ok, true)
+  assert.equal(selfTest.mode, "file")
+  assert.equal(selfTest.tokenLen, 1053)
 })
 
 test("Claude manifests agree with npm version, public owner, and skill path", () => {

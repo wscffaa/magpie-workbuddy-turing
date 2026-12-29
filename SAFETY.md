@@ -12,6 +12,7 @@ This document defines what `magpie-workbuddy-turing` touches, what it explicitly
   3. `speech` — speech / transcription POST requests
   4. `chat` — chat completion requests
   5. `call` — OAuth sign-in and refresh on the domestic gateway. Requests carrying the device token reject redirects.
+- `/v2/plugin/auth/state` and `/v2/plugin/auth/token` use the shared CN gateway before the account domain or enterprise identity is known, while `/v2/plugin/login/account` and `/v2/plugin/auth/token/refresh` skip device-token attachment for known enterprise and iOA accounts, international sessions and API keys, and `/v2/plugin/accounts` keeps its original headers.
 - Strips mutually exclusive `X-Machine-ID` and `X-Session-ID` headers **only when** a valid domestic `X-Device-Token` is attached.
 - Runs the native SDK inside a short-lived, isolated child Node.js process (`turing-worker.cjs`) with a 15s watchdog and 4m in-memory token cache (5m hard expiry, single-flight deduplication).
 

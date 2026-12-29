@@ -419,7 +419,8 @@ async function call(site, method, path, headers = {}, body, signal = AbortSignal
   const domain = String(headers["X-Domain"] ?? "").trim().toLowerCase()
   let attached = false
   // Keep the device token on the CN OAuth gateway.
-  if (site === SITES.workbuddy && account?.source !== "key" &&
+  if (site === SITES.workbuddy && account?.source !== "key" && !enterpriseIdOf(account) &&
+      !Object.entries(reqHeaders).some(([name, value]) => name.toLowerCase() === "x-enterprise-id" && String(value ?? "").trim()) &&
       (!domain || domain === "www.workbuddy.cn" || domain === "copilot.tencent.com") &&
       (route === "/v2/plugin/auth/state" || route === "/v2/plugin/auth/token" ||
        route === "/v2/plugin/auth/token/refresh" || route === "/v2/plugin/login/account")) {
@@ -1330,6 +1331,10 @@ function keyAccount(auth) {
 // (shouldLoadRemoteConfig); any other key keeps the built-in list.
 const remoteConfig = (key) => /^(ck_|pt_)/.test(key)
 
+function enterpriseIdOf(a) {
+  return typeof a?.enterpriseId === "string" ? a.enterpriseId.trim() : ""
+}
+
 // enterpriseHeaders names the enterprise (team) an account signed in as, as
 // WorkBuddy's own client does on every request it makes for that account
 // (its auth interceptor: X-Enterprise-Id and X-Tenant-Id, both the
@@ -1337,7 +1342,7 @@ const remoteConfig = (key) => /^(ck_|pt_)/.test(key)
 // account: /v3/config lists the personal plan's models and not the
 // enterprise's (#75). A personal account has none and sends none.
 function enterpriseHeaders(a) {
-  const id = typeof a?.enterpriseId === "string" ? a.enterpriseId.trim() : ""
+  const id = enterpriseIdOf(a)
   return id ? { "X-Enterprise-Id": id, "X-Tenant-Id": id } : {}
 }
 
@@ -1355,7 +1360,7 @@ function enterpriseHeaders(a) {
 // /login/account this plugin reads by that state are the chosen account's.
 async function enterpriseOf(site, a, who) {
   const name = (x) => (typeof x?.enterpriseName === "string" ? x.enterpriseName.trim() : "")
-  const own = typeof who?.enterpriseId === "string" ? who.enterpriseId.trim() : ""
+  const own = enterpriseIdOf(who)
   const type = String(who?.type ?? "").trim().toLowerCase()
   if (!own && (!type || type === "personal")) return { id: "", name: "" }
   // a name /login/account leaves out is the account list's, as the
@@ -4313,7 +4318,7 @@ function unreached(site, err, times = 1) {
 
 // asked is path's answer, asked within ms or signal, whichever ends first.
 // The wait is bounded here as well, should a fetch not honour its signal.
-async function asked(site, path, headers, signal, ms) {
+async function asked(site, path, headers, signal, ms, account) {
   const timeout = AbortSignal.timeout(ms)
   const either = signal ? AbortSignal.any([signal, timeout]) : timeout
   let timer
@@ -4321,7 +4326,7 @@ async function asked(site, path, headers, signal, ms) {
     timer = setTimeout(() => reject(new DOMException("The operation timed out.", "TimeoutError")), ms + 1000)
   })
   try {
-    return await Promise.race([call(site, "GET", path, headers, undefined, either), held])
+    return await Promise.race([call(site, "GET", path, headers, undefined, either, account), held])
   } finally {
     clearTimeout(timer)
   }
@@ -4331,7 +4336,7 @@ async function asked(site, path, headers, signal, ms) {
 // that mean "not yet", until deadline or signal (magpie gave up on the
 // sign-in). A request that gets no answer is asked again, up to
 // SIGN_IN.unanswered times in a row, then the sign-in fails saying so.
-async function poll(site, path, headers, retry, deadline, signal, page = "") {
+async function poll(site, path, headers, retry, deadline, signal, page = "", account) {
   let missed = 0
   let notYet = 0
   let last
@@ -4352,7 +4357,7 @@ async function poll(site, path, headers, retry, deadline, signal, page = "") {
       throw new Error(`${site.name} didn't confirm the sign-in within ${mins} minutes; sign in again`)
     }
     try {
-      const data = await asked(site, path, headers, signal, Math.min(SIGN_IN.ask, left))
+      const data = await asked(site, path, headers, signal, Math.min(SIGN_IN.ask, left), account)
       missed = 0
       if (data && Object.keys(data).length) return data
     } catch (e) {
@@ -4409,7 +4414,7 @@ async function browserSignIn(site) {
           "X-Domain": domainOf(site, a),
           "X-No-User-Id": "true",
           "X-No-Enterprise-Id": "true",
-        }, [12151], deadline, signal)
+        }, [12151], deadline, signal, "", token)
         a.uid = who.uid ?? ""
         const ent = await enterpriseOf(site, a, who)
         a.enterpriseId = ent.id

@@ -16,6 +16,7 @@ const WINE_TIMEOUT_MS = 25_000
 const MAX_TOKEN_FILE_BYTES = 65536
 const MAX_WORKER_STDOUT_BYTES = 131072
 const MAX_WORKER_STDERR_BYTES = 2048
+const FILE_TOO_LARGE = Symbol("file too large")
 
 const DEFAULT_SHIM_DIRS = [
   join(homedir(), ".local", "share", "magpie-workbuddy-turing-shim"),
@@ -78,7 +79,8 @@ function readBoundedFile(path, maxBytes) {
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
   try {
     const st = fstatSync(fd)
-    if (!st.isFile() || st.size <= 0 || st.size > maxBytes) return null
+    if (!st.isFile() || st.size <= 0) return null
+    if (st.size > maxBytes) return FILE_TOO_LARGE
     const buffer = Buffer.allocUnsafe(maxBytes + 1)
     let bytes = 0
     while (bytes <= maxBytes) {
@@ -86,7 +88,7 @@ function readBoundedFile(path, maxBytes) {
       if (!count) return buffer.toString("utf8", 0, bytes)
       bytes += count
     }
-    return null
+    return FILE_TOO_LARGE
   } finally {
     closeSync(fd)
   }
@@ -101,7 +103,7 @@ function readTokenFile(filePath) {
   if (!p) return { token: "", error: "token-file-missing" }
   try {
     const content = readBoundedFile(p, MAX_TOKEN_FILE_BYTES)
-    if (content === null) return { token: "", error: "token-file-invalid-size" }
+    if (content === null || content === FILE_TOO_LARGE) return { token: "", error: "token-file-invalid-size" }
     const raw = content.trim()
     if (!raw) return { token: "", error: "token-file-empty" }
     let tok = raw
@@ -321,6 +323,14 @@ function spawnWorkerOnce(rt) {
       if (!outFileLinux) return null
       try { return readBoundedFile(outFileLinux, MAX_WORKER_STDOUT_BYTES) ?? "" } catch { return null }
     }
+    const finishWorkerOutput = (code, signal, outFileContent) => {
+      if (outFileContent === FILE_TOO_LARGE) {
+        return done({ tok: "", err: "worker-output-too-large", structural: false })
+      }
+      const parsed = parseWorkerClose({ code, signal, stdout: Buffer.concat(stdout, stdoutBytes).toString("utf8"), stderr, outFileContent })
+      if (parsed.ok) return done({ tok: parsed.token, ms: parsed.ms, err: null, structural: false })
+      done({ tok: "", err: parsed.error, structural: code === 1 })
+    }
 
     // On Linux Wine, TuringShieldSDK.dll writes outFile atomically via renameSync
     // in ~1-2s, while background WMI/WinHTTP threads can stall CRT exit() for 60s
@@ -330,13 +340,8 @@ function spawnWorkerOnce(rt) {
         if (settled) return
         const outFileContent = readWorkerOutput()
         if (outFileContent === null) return
-        const parsed = parseWorkerClose({ code: 0, signal: null, stdout: "", stderr, outFileContent })
         try { child.kill("SIGKILL") } catch {}
-        if (parsed.ok) {
-          done({ tok: parsed.token, ms: parsed.ms, err: null, structural: false })
-        } else {
-          done({ tok: "", err: parsed.error, structural: false })
-        }
+        finishWorkerOutput(0, null, outFileContent)
       }, 80)
       if (typeof outPoll.unref === "function") outPoll.unref()
     }
@@ -364,12 +369,7 @@ function spawnWorkerOnce(rt) {
     })
     child.on("close", (code, signal) => {
       if (settled) return
-      const outFileContent = readWorkerOutput()
-      const parsed = parseWorkerClose({ code, signal, stdout: Buffer.concat(stdout, stdoutBytes).toString("utf8"), stderr, outFileContent })
-      if (parsed.ok) {
-        return done({ tok: parsed.token, ms: parsed.ms, err: null, structural: false })
-      }
-      done({ tok: "", err: parsed.error, structural: code === 1 })
+      finishWorkerOutput(code, signal, readWorkerOutput())
     })
   })
 }
@@ -488,6 +488,7 @@ export const _test = {
   resolveNodeBin,
   readTokenFile,
   parseWorkerClose,
+  spawnWorkerOnce,
   toWinePath,
   toWslWinPath,
   resetCache() {

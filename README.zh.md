@@ -139,6 +139,16 @@ cd magpie-workbuddy-turing
 bash install.sh
 ```
 
+使用令牌文件模式时，先克隆 Provider 仓库，再进入检出目录运行以下命令。请把示例路径换成实际的只读挂载路径。
+
+```bash
+export WORKBUDDY_DEVICE_TOKEN_FILE=/run/secrets/workbuddy-device-token
+bash install.sh
+npm run test:live
+```
+
+`install.sh` 会跳过本地 SDK 桥接模块，通过 Magpie CLI 添加 Provider 并运行自检。文件模式自检要求 `v3:...` 令牌至少有 1,000 个字符。请在 Magpie 服务或容器环境中设置同一个变量。如果 Magpie 已在运行，请重启它。
+
 ### 3. Windows x64 实验性支持
 
 请先安装国内版 WorkBuddy、独立的 x64 Node.js `>= 20` 和 Magpie CLI。**尚未验证真实 Windows SDK 能否签发设备令牌**。
@@ -183,7 +193,7 @@ npx skills add wscffaa/magpie-workbuddy-turing
 ```text
 请把 wscffaa/magpie-workbuddy-turing 安装到 Magpie。先确认系统平台、Node.js 20+ 和目标 Magpie 实例。
 1. macOS：确认 /Applications/WorkBuddy.app 是国内版，且 clang 可用。WSL2：确认 Windows 宿主机已安装国内版 WorkBuddy 和 node.exe，并把仓库克隆到 /mnt/c 下。独立 Linux x86_64：检查 wine64、7z、curl、unzip 和 python3。这三种环境都运行 bash install.sh。
-2. 原生 Windows x64：使用国内版 WorkBuddy 和 x64 Node.js，运行 install.ps1，报告 SDK 或目录联接错误。Linux arm64 或容器：把 WORKBUDDY_DEVICE_TOKEN_FILE 指向只读挂载的 SDK 签发令牌文件，文件不得超过 64 KiB。
+2. 原生 Windows x64：使用国内版 WorkBuddy 和 x64 Node.js，运行 install.ps1，报告 SDK 或目录联接错误。Linux arm64 或容器：把 WORKBUDDY_DEVICE_TOKEN_FILE 指向只读挂载的 SDK 签发令牌文件，文件不得超过 64 KiB，再在 Provider 检出目录运行 bash install.sh。
 3. 在同一个 Magpie 实例里运行 magpie plugin off @magpie-community/opencode-workbuddy-auth，停用原版插件。
 4. 运行 npm test 和 npm run test:live，用中文报告通过状态和耗时。输出中不要包含账号令牌或设备令牌。
 ```
@@ -215,7 +225,7 @@ npx skills add wscffaa/magpie-workbuddy-turing
 | `WORKBUDDY_APP_VERSION` | `5.13.2` | 传给 `sdk.configure()` 的客户端版本号 |
 
 - **会影响国际版 `workbuddy-ai` 吗？** 不会。`site.ai === true` 和 API Key 模式不会进入设备头逻辑，单测里专门校验了请求头不会被改动。
-- **哪些 OAuth 请求会携带令牌？** 在国内版网关，`call()` 会在 `/v2/plugin/auth/state`、`/v2/plugin/auth/token`、`/v2/plugin/auth/token/refresh` 和 `/v2/plugin/login/account` 中附加令牌。缺少本地 SDK 时，仍会发出原本的请求。
+- **哪些 OAuth 请求会携带令牌？** 国内版网关在账号身份明确前处理 `/v2/plugin/auth/state` 和 `/v2/plugin/auth/token`。如果已知账号属于企业或 iOA，`/v2/plugin/login/account` 和 `/v2/plugin/auth/token/refresh` 会跳过设备令牌。`/v2/plugin/accounts` 保留原请求头。缺少 SDK 时，仍会发出原本的请求。
 - **遇到 `token-file-invalid-size`？** 检查挂载的是普通文件，大小介于 1 和 65,536 字节。JSON 封装和空白字符都计入文件大小。
 - **如何自定义 Windows 桥接目录？** 将 `WORKBUDDY_TURING_SHIM_DIR` 设为本机专用目录的绝对路径，安装、启动 Magpie 和卸载时保持一致。初次安装请使用空目录，脚本会拒绝覆盖无法识别的非空目录。
 - **Windows 上 SDK 的 `variant` 校验失败怎么办？** 检查 SDK 根目录和 `build\Release` 中的 `turing-sdk-variant.json`。每份现有文件都必须是有效的 JSON，且包含 `"variant": "domestic"`。

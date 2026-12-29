@@ -139,6 +139,16 @@ cd magpie-workbuddy-turing
 bash install.sh
 ```
 
+For token-file mode, clone the provider and run the following from its checkout. Use the path to your read-only mount.
+
+```bash
+export WORKBUDDY_DEVICE_TOKEN_FILE=/run/secrets/workbuddy-device-token
+bash install.sh
+npm run test:live
+```
+
+`install.sh` skips local SDK shim setup, adds the provider through the Magpie CLI, and runs the self-test. The file-mode self-test expects a `v3:...` token of at least 1,000 characters. Set the same variable in the Magpie service or container environment and restart Magpie if it is already running.
+
 ### 3. Windows x64 (experimental)
 
 Install WorkBuddy CN, standalone x64 Node.js `>= 20` and the Magpie CLI. **Token generation with the real Windows SDK remains unverified.**
@@ -183,7 +193,7 @@ You can also paste this prompt into your coding agent and add your preferred rep
 ```text
 Install wscffaa/magpie-workbuddy-turing in Magpie. Check the platform, Node.js 20+, and which Magpie instance will be changed.
 1. macOS uses WorkBuddy CN in /Applications/WorkBuddy.app and clang. WSL2 uses WorkBuddy CN and node.exe on the Windows host, with the checkout under /mnt/c. Standalone Linux x86_64 uses wine64, 7z, curl, unzip, and python3. Run bash install.sh on these platforms.
-2. Native Windows x64 uses WorkBuddy CN and x64 Node.js. Run install.ps1 and report any SDK or junction errors. On Linux arm64 or in a container with a token file, use an authorized SDK-issued WORKBUDDY_DEVICE_TOKEN_FILE mount of at most 64 KiB.
+2. Native Windows x64 uses WorkBuddy CN and x64 Node.js. Run install.ps1 and report any SDK or junction errors. On Linux arm64 or in a container, point WORKBUDDY_DEVICE_TOKEN_FILE at a read-only mount with an authorized SDK-issued token file of at most 64 KiB, then run bash install.sh from the provider checkout.
 3. Disable the stock @magpie-community/opencode-workbuddy-auth plugin in the same Magpie instance.
 4. Run npm test and npm run test:live. Report the pass status and timings. Keep account and device tokens out of the output.
 ```
@@ -215,7 +225,7 @@ Install wscffaa/magpie-workbuddy-turing in Magpie. Check the platform, Node.js 2
 | `WORKBUDDY_APP_VERSION` | `5.13.2` | Client version passed to `sdk.configure()` |
 
 - **Does this touch `workbuddy-ai` (international)?** No. `site.ai === true` and API-key sessions return before any device-token call, verified by unit tests.
-- **Which OAuth requests get the token?** On the domestic gateway, `call()` attaches it to `/v2/plugin/auth/state`, `/v2/plugin/auth/token`, `/v2/plugin/auth/token/refresh`, and `/v2/plugin/login/account`. If the local SDK is missing, the original request proceeds.
+- **Which OAuth requests get the token?** The CN gateway handles `/v2/plugin/auth/state` and `/v2/plugin/auth/token` before the account is known. `/v2/plugin/login/account` and `/v2/plugin/auth/token/refresh` skip attachment for known enterprise and iOA accounts. `/v2/plugin/accounts` keeps its original headers. If the SDK is missing, the original request proceeds.
 - **`token-file-invalid-size`?** Check that the mounted file is regular and contains 1 to 65,536 bytes. Count the JSON envelope and whitespace in the file size.
 - **Custom Windows shim directory?** Set `WORKBUDDY_TURING_SHIM_DIR` to an absolute local path and use the same setting during setup, Magpie startup and removal. Start with an empty directory. Setup refuses to overwrite unrecognized nonempty directories.
 - **Windows SDK variant check failed?** Check `turing-sdk-variant.json` at the SDK root and under `build\Release`. Each file present must be valid JSON and specify `"variant": "domestic"`.

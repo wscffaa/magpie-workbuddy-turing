@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# End-to-end installer: configure local macOS or Linux x86_64 / WSL2 Turing runner, mount plugin into Magpie, and run self-test.
+# Install the provider and verify the selected Turing token source.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-bash "$SCRIPT_DIR/scripts/setup-shim.sh"
+if [[ -n "${WORKBUDDY_DEVICE_TOKEN_FILE:-}" ]]; then
+  echo "External token-file mode: skipping local SDK shim setup."
+else
+  bash "$SCRIPT_DIR/scripts/setup-shim.sh"
+fi
 
 MAGPIE_BIN="${MAGPIE_BIN:-$(command -v magpie || echo "$HOME/.local/bin/magpie")}"
 if [[ -x "$MAGPIE_BIN" ]]; then
