@@ -1,4 +1,4 @@
-import { attachTuringToken, getTuringStatus } from "./turing-token.mjs"
+import { attachTuringToken, getTuringStatus, TuringTokenUnavailableError } from "./turing-token.mjs"
 import { installedClientWindows, windowsAppDirs } from "./windows-client.mjs"
 // OpenCode provider plugins for WorkBuddy's plans, Tencent's two builds of
 // WorkBuddy (CodeBuddy's desktop agent):
@@ -1099,6 +1099,7 @@ async function fresh(site, client, a, getAuth) {
     else aheadHeld.delete(key)
     return next
   } catch (e) {
+    if (e instanceof TuringTokenUnavailableError) throw e
     if (signInGone(e) && a.source !== "desktop") {
       // WorkBuddy's word that the sign-in can't come back. Without a lock
       // another process may have spent the same refresh token and be
@@ -1185,6 +1186,7 @@ async function refreshed(site, auth, client) {
     try {
       next = await renew(site, a, undefined, undefined, { client, why: "magpie's own renewal near its end" })
     } catch (e) {
+      if (e instanceof TuringTokenUnavailableError) throw e
       if (refreshRefused(e)) refusedOnce(site, a, e)
       if (signInGone(e) && e?.known) throw Object.assign(new Error(`WorkBuddy token refresh: ${unsentWhy(refusedWhy(e), refusedRefresh.get(refusedKey(site, a.refresh))?.at ?? e.heldAt)}`), { signIn: "expired" })
       if (signInGone(e)) throw Object.assign(new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`), { signIn: "expired" })
@@ -4361,7 +4363,7 @@ async function poll(site, path, headers, retry, deadline, signal, page = "", acc
       missed = 0
       if (data && Object.keys(data).length) return data
     } catch (e) {
-      if (signal?.aborted) throw e
+      if (signal?.aborted || e instanceof TuringTokenUnavailableError) throw e
       if (!(e instanceof WBError)) {
         last = e
         if (++missed >= SIGN_IN.unanswered) throw unreached(site, e, missed)
@@ -4384,7 +4386,7 @@ async function browserSignIn(site) {
       "X-No-Department-Info": "true",
     }, {})
   } catch (e) {
-    if (e instanceof WBError || e?.name === "AbortError") throw e
+    if (e instanceof WBError || e instanceof TuringTokenUnavailableError || e?.name === "AbortError") throw e
     throw unreached(site, e)
   }
   if (!state?.state || !state?.authUrl) throw new Error(`${site.name} gave no sign-in page`)
@@ -4722,7 +4724,7 @@ async function meterAsked(site, a, path, body = {}, signal = AbortSignal.timeout
   const headers = { "Content-Type": "application/json", Accept: "application/json", "User-Agent": agent,
     Authorization: "Bearer " + a.access, "X-User-Id": a.uid ?? "", "X-Domain": domainOf(site, a), "X-Product": "SaaS",
     "X-IDE-Type": "WorkBuddy", ...lang, ...enterpriseHeaders(a) }
-  await attachTuringToken(site, headers, a)
+  await attachTuringToken(site, headers, a, signal)
   return fetch(endpointOf(site, a) + path, {
     method: "POST",
     headers,
@@ -4911,6 +4913,7 @@ async function reissued(site, client, getAuth, a, began, asked) {
     const next = await renew(site, a, (n) => saveRenewed(site, client, n, a.refresh), client, said)
     return next.access !== a.access ? { a: next } : { why: "renewing it gave the same token", kind: "unknown" }
   } catch (e) {
+    if (e instanceof TuringTokenUnavailableError) throw e
     if (refreshRefused(e)) {
       // spent by someone else, who saved what it gave, or is saving it;
       // one refused before has been waited for already
@@ -7434,6 +7437,18 @@ function modelSwapped(site, asked, served) {
   })
 }
 
+const withTuringErrorResponse = (handler) => async (input, init) => {
+  try {
+    return await handler(input, init)
+  } catch (error) {
+    if (!(error instanceof TuringTokenUnavailableError)) throw error
+    return Response.json({ error: { message: error.message, type: error.code, code: error.code } }, {
+      status: error.status,
+      headers: { "X-Magpie-Sign-In": "kept" },
+    })
+  }
+}
+
 function swappedBlockOf(key) {
   const e = swappedBlocked.get(key)
   if (!e) return null
@@ -8014,7 +8029,8 @@ function makePlugin(site) {
     if (Date.now() - (unlisted.get(k) ?? 0) < PRICE_TTL) return null
     try {
       return await listed(a)
-    } catch {
+    } catch (e) {
+      if (e instanceof TuringTokenUnavailableError) throw e
       unlisted.set(k, Date.now())
       if (unlisted.size > 64) unlisted.delete(unlisted.keys().next().value)
       return null
@@ -8062,10 +8078,10 @@ function makePlugin(site) {
     const mark = (r) => (ours.add(r), r)
     const ask = async (path, headers, b) => {
       try {
-        await attachTuringToken(site, headers, a)
+        await attachTuringToken(site, headers, a, init?.signal)
         return await fetch(endpointOf(site, a) + path, { method: "POST", headers, body: b, signal: init?.signal })
       } catch (e) {
-        if (init?.signal?.aborted) throw e
+        if (init?.signal?.aborted || e instanceof TuringTokenUnavailableError) throw e
         return mark(speechFailure(502, `${site.name} didn't answer the ${what} request: ${e?.message ?? e}`, "api_error"))
       }
     }
@@ -8274,7 +8290,7 @@ function makePlugin(site) {
           // Messages. A provider-wide base would put /messages under /v2.
           baseURL: "",
           apiKey: "",
-          async fetch(input, init) {
+          fetch: withTuringErrorResponse(async (input, init) => {
             const stored = await getAuth()
             const keyed = stored?.type === "api" ? keyAccount(stored) : null
             if (stored?.type !== "oauth" && !keyed) throw new Error(`${site.name} isn't signed in`)
@@ -8331,6 +8347,7 @@ function makePlugin(site) {
               try {
                 list = await listed(a)
               } catch (e) {
+                if (e instanceof TuringTokenUnavailableError) throw e
                 return notFree(site, model, e?.message ?? String(e))
               }
               if (!list.some((m) => m.id === model && m.free)) return notFree(site, model)
@@ -8373,7 +8390,7 @@ function makePlugin(site) {
               const z = gzipped(completion, b)
               if (z) headers.set("Content-Encoding", "gzip")
               else headers.delete("Content-Encoding")
-              await attachTuringToken(site, headers, a)
+              await attachTuringToken(site, headers, a, init?.signal)
               return fetch(moved(site, a, String(req ? req.url : input)), { ...init, method: init?.method ?? req?.method, headers, body: z ?? b }).then(
                 (res) => emptyRefusal(site, a, res, init?.signal),
                 (e) => unanswered(site, a, z ?? b, e, init?.signal),
@@ -8568,7 +8585,7 @@ function makePlugin(site) {
             const conv = headers.get("X-Conversation-ID") ?? ""
             const t = step && conv ? { ...step, conv, turn: headers.get("X-Conversation-Request-ID") ?? "", message: headers.get("X-Conversation-Message-ID") ?? "" } : null
             return kept(t ? reporting(site, a, t, told) : told, res.ok ? accepted(site, a, "a chat") : renewed ? "renewed" : "kept")
-          },
+          }),
         }
       },
       // the account's credits, as magpie's built-in showed them; each

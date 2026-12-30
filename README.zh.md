@@ -75,7 +75,7 @@
     </td>
     <td width="42%">
       <h3>多平台实测效果（macOS &amp; Ubuntu 24.04 x86_64）</h3>
-      <p>仓库里不打包任何腾讯客户端二进制文件：macOS 直接软链接本机装好的 <code>WorkBuddy.app</code>；纯 Linux <code>x86_64</code> 在本机直接向腾讯官方接口拉取并校验 SHA-256，只保留 2 MB 的 SDK 文件。</p>
+      <p>仓库里不打包任何腾讯客户端二进制文件：macOS 将本机安装的国内版 SDK 复制到桥接目录；纯 Linux <code>x86_64</code> 在本机直接向腾讯官方接口拉取并校验 SHA-256，只保留 2 MB 的 SDK 文件。</p>
       <p><strong>DSH 接 Magpie 连续跑 19 小时（4 个国内号）：</strong>累计跑完 <strong>10.18 亿（1.02B）Tokens</strong>（缓存命中率 98.5%），<strong>3,314 / 3,334 次 <code>HTTP 200</code></strong>，<strong>0 次</strong> <code>401</code> / <code>12153</code> 掉登录；4 个号的 500 基础积分跑完后自动续扣额外积分，凌晨自动签到（+100 分/号）也正常到账。</p>
     </td>
   </tr>
@@ -194,18 +194,27 @@ npx skills add wscffaa/magpie-workbuddy-turing
 请把 wscffaa/magpie-workbuddy-turing 安装到 Magpie。先确认系统平台、Node.js 20+ 和目标 Magpie 实例。
 1. macOS：确认 /Applications/WorkBuddy.app 是国内版，且 clang 可用。WSL2：确认 Windows 宿主机已安装国内版 WorkBuddy 和 node.exe，并把仓库克隆到 /mnt/c 下。独立 Linux x86_64：检查 wine64、7z、curl、unzip 和 python3。这三种环境都运行 bash install.sh。
 2. 原生 Windows x64：使用国内版 WorkBuddy 和 x64 Node.js，运行 install.ps1，报告 SDK 或目录联接错误。Linux arm64 或容器：把 WORKBUDDY_DEVICE_TOKEN_FILE 指向只读挂载的 SDK 签发令牌文件，文件不得超过 64 KiB，再在 Provider 检出目录运行 bash install.sh。
-3. 在同一个 Magpie 实例里运行 magpie plugin off @magpie-community/opencode-workbuddy-auth，停用原版插件。
+3. 在同一个 Magpie 实例停用 @magpie-community/opencode-workbuddy-auth 和 magpie-workbuddy-plus。在 WorkBuddy.app 内退出 Magpie 使用的账号。运行 npm run configure-magpie -- --dry-run 预览，退出 Magpie 后运行 npm run configure-magpie 应用。
 4. 运行 npm test 和 npm run test:live，用中文报告通过状态和耗时。输出中不要包含账号令牌或设备令牌。
 ```
 
 ## 日常防掉线设置建议
 
-> [!WARNING]
-> 同一个国内版账号**只留在 Magpie 一处登录**。不要跟官方 `WorkBuddy.app`、DeepSeek Harness 或 `magpie-workbuddy-plus` 国内任务同时挂着同一个号，否则两边抢刷一次性 refresh token 还是会报 `12153` 掉线。
+在插件检出目录预览改动，退出 Magpie 后应用。
 
-- **调低查额度频率：** 在 Magpie 设置里把账单刷新间隔改成 `30` 分钟（`trayUsageEvery=30`），别每 3 分钟扫一轮全部账号。
-- **多号排顺位与温和限速：** 多账号建议设 `routing=order`（或 `rotate`）、`maxSessions=2`、`maxRPM=5`（打开排队缓冲 `noQueue=false`），路由组保持 `stays=auto`，既能分摊请求又能保住会话里的 KV Cache 缓存折扣。
-- **先摘掉已限流或已过期的号：** 报 `429` 限流或暂时没重登的号，用 `magpie provider pool workbuddy --accounts <可用账号>` 暂时移出活跃池休息，等恢复后再勾回。
+```sh
+npm run configure-magpie -- --dry-run
+npm run configure-magpie
+```
+
+命令将查额度间隔设为至少 30 分钟，并开启国内版签到。国内版按账号顺序路由，并发会话上限为两个。零个或一个账号时限制每分钟四次请求，两个及以上账号时限制每分钟五次。可用 `--profile single` 或 `--profile pool` 手动选档。[配置示例](examples/magpie/README.zh.md)说明了每个参数、可选的国际版回退和本地备份方式。
+
+> [!WARNING]
+> 从 Magpie 插件界面安装后仍需可用的桥接模块或设备令牌文件。请在检出目录运行 `npm run setup-shim`（也可运行对应系统的安装脚本），再用 `npm run test:live` 自检。没有可用令牌时，受保护的国内版请求会在发送前停止。聊天和语音返回 `503 turing_token_unavailable`，保留已保存的登录。
+
+- **每个账号只在一个客户端使用。** 在 Magpie 停用 `@magpie-community/opencode-workbuddy-auth` 和 `magpie-workbuddy-plus`。在 `WorkBuddy.app` 内退出 Magpie 正在使用的账号，避免两个客户端同时消耗一次性刷新令牌。
+- **macOS。** 安装脚本会把校验过的国内版 SDK（约 2 MB）复制到本地桥接目录。退出账号后可关闭桌面端，以后移除桌面端也不影响桥接模块。
+- **长期运行的 Linux 账号池。** Wine 使用虚拟环境的设备指纹，令牌约 1,070 字符。如果有获授权的 Mac 或 Windows 主机能持续更新令牌，可将原生 SDK 签发的令牌（常见约 1,180 字符）通过 `WORKBUDDY_DEVICE_TOKEN_FILE` 只读挂载，使 Linux 重启前后仍由同一环境签发。令牌长度会变化，无法据此判断能否通过服务端校验。
 
 ## FAQ
 
@@ -214,7 +223,8 @@ npx skills add wscffaa/magpie-workbuddy-turing
 
 | 环境变量 | 默认值 | 用途 |
 |---|---|---|
-| `MAGPIE_WORKBUDDY_DEVICE_TOKEN` | 开启 | 设为 `0` / `false` / `off` 可临时关闭 `X-Device-Token` 注入 |
+| `MAGPIE_WORKBUDDY_DEVICE_TOKEN` | 开启 | 设为 `0` / `false` / `off` 可临时关闭设备令牌注入 |
+| `MAGPIE_WORKBUDDY_FAIL_OPEN` | 未设置 | 设为 `1` / `true` / `yes` / `on` 时，获取不到令牌也会发送请求 |
 | `WORKBUDDY_APP_PATH` | macOS 为 `/Applications/WorkBuddy.app`，Windows 自动查找 | 国内版 WorkBuddy 安装根目录，例如 `%LOCALAPPDATA%\Programs\WorkBuddy` |
 | `WORKBUDDY_TURING_SHIM_DIR` | macOS / Linux 为 `~/.local/share/magpie-workbuddy-turing-shim`，Windows 为 `%LOCALAPPDATA%\magpie-workbuddy-turing-shim` | 安装、运行和卸载时使用的桥接模块专用目录 |
 | `WORKBUDDY_DEVICE_TOKEN_FILE` | 未设置 | 运行时优先于所有 SDK 设置。Linux `arm64` 或容器环境下读取外部同步的 token 文件（支持纯文本 `v3:...` 或 `{"token":"v3:..."}` JSON，上限 64 KiB） |
@@ -225,7 +235,7 @@ npx skills add wscffaa/magpie-workbuddy-turing
 | `WORKBUDDY_APP_VERSION` | `5.13.2` | 传给 `sdk.configure()` 的客户端版本号 |
 
 - **会影响国际版 `workbuddy-ai` 吗？** 不会。`site.ai === true` 和 API Key 模式不会进入设备头逻辑，单测里专门校验了请求头不会被改动。
-- **哪些 OAuth 请求会携带令牌？** 国内版网关在账号身份明确前处理 `/v2/plugin/auth/state` 和 `/v2/plugin/auth/token`。如果已知账号属于企业或 iOA，`/v2/plugin/login/account` 和 `/v2/plugin/auth/token/refresh` 会跳过设备令牌。`/v2/plugin/accounts` 保留原请求头。缺少 SDK 时，仍会发出原本的请求。
+- **哪些 OAuth 请求会携带令牌？** 国内版网关在账号身份明确前处理 `/v2/plugin/auth/state` 和 `/v2/plugin/auth/token`。如果已知账号属于企业或 iOA，`/v2/plugin/login/account` 和 `/v2/plugin/auth/token/refresh` 会跳过设备令牌。`/v2/plugin/accounts` 保留原请求头。受保护的请求在缺少可用设备令牌时默认在本地终止。
 - **遇到 `token-file-invalid-size`？** 检查挂载的是普通文件，大小介于 1 和 65,536 字节。JSON 封装和空白字符都计入文件大小。
 - **如何自定义 Windows 桥接目录？** 将 `WORKBUDDY_TURING_SHIM_DIR` 设为本机专用目录的绝对路径，安装、启动 Magpie 和卸载时保持一致。初次安装请使用空目录，脚本会拒绝覆盖无法识别的非空目录。
 - **Windows 上 SDK 的 `variant` 校验失败怎么办？** 检查 SDK 根目录和 `build\Release` 中的 `turing-sdk-variant.json`。每份现有文件都必须是有效的 JSON，且包含 `"variant": "domestic"`。

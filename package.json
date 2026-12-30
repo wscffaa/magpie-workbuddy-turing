@@ -1,6 +1,6 @@
 {
   "name": "magpie-workbuddy-turing-auth",
-  "version": "0.2.92-turing.4",
+  "version": "0.2.92-turing.5",
   "description": "Magpie and OpenCode WorkBuddy provider with WorkBuddy CN Turing Shield SDK support on macOS, Linux (WSL2 and headless Wine), and Windows.",
   "type": "module",
   "main": "./opencode.mjs",
@@ -24,6 +24,8 @@
     "scripts/setup-shim.ps1",
     "scripts/shim-dir.ps1",
     "scripts/setup-shim.mjs",
+    "scripts/configure-magpie.mjs",
+    "examples/magpie/",
     "scripts/uninstall-shim.sh",
     "scripts/uninstall-shim.ps1",
     "scripts/uninstall-shim.mjs",
@@ -40,9 +42,10 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node --test test/turing-unit.test.mjs test/served-guard.test.mjs test/windows.test.mjs test/skill-plugin.test.mjs",
+    "test": "node --test test/turing-unit.test.mjs test/served-guard.test.mjs test/windows.test.mjs test/skill-plugin.test.mjs test/configure-magpie.test.mjs",
     "test:live": "node test/test-turing.mjs",
     "setup-shim": "node scripts/setup-shim.mjs",
+    "configure-magpie": "node scripts/configure-magpie.mjs",
     "uninstall-shim": "node scripts/uninstall-shim.mjs",
     "install:win": "powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1"
   },

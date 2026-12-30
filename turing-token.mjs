@@ -15,8 +15,8 @@ const NATIVE_TIMEOUT_MS = 15_000
 const WINE_TIMEOUT_MS = 25_000
 const MAX_TOKEN_FILE_BYTES = 65536
 const MAX_WORKER_STDOUT_BYTES = 131072
-const MAX_WORKER_STDERR_BYTES = 2048
 const FILE_TOO_LARGE = Symbol("file too large")
+const WORKER_REASONS = new Set(["timeout", "no-dir", "load-failed", "bad-sdk", "unsupported", "configure-failed", "empty", "fetch-failed"])
 
 const DEFAULT_SHIM_DIRS = [
   join(homedir(), ".local", "share", "magpie-workbuddy-turing-shim"),
@@ -39,6 +39,22 @@ let inFlight = null
 function disabled() {
   const v = (process.env.MAGPIE_WORKBUDDY_DEVICE_TOKEN || "").trim().toLowerCase()
   return v === "0" || v === "false" || v === "off" || v === "no"
+}
+
+function failOpen() {
+  return /^(1|true|yes|on)$/i.test((process.env.MAGPIE_WORKBUDDY_FAIL_OPEN || "").trim())
+}
+
+export const TURING_SETUP = "Run 'bash install.sh' or 'npm run setup-shim' (Windows: 'install.ps1') and verify with 'npm run test:live'"
+
+export class TuringTokenUnavailableError extends Error {
+  constructor(reason) {
+    super(`WorkBuddy CN device token unavailable (${reason}). ${TURING_SETUP}.`)
+    this.name = "TuringTokenUnavailableError"
+    this.code = "turing_token_unavailable"
+    this.status = 503
+    this.reason = reason
+  }
 }
 
 function resolveNodeBin() {
@@ -184,7 +200,8 @@ function resolveRuntime() {
     if (runner) return runner
   }
   for (const dir of resolveShimCandidates()) {
-    if (existsSync(join(dir, "index.cjs")) && existsSync(join(dir, "build", "Release", "turing_sdk.node"))) {
+    if (existsSync(join(dir, "index.cjs")) && existsSync(join(dir, "build", "Release", "turing_sdk.node")) &&
+        (process.platform !== "darwin" || existsSync(join(dir, "cfpump.node")))) {
       return { mode: "native", sdkDir: dir }
     }
   }
@@ -210,7 +227,7 @@ function isDomesticSdk(sdkDir) {
   }
 }
 
-function parseWorkerClose({ code, signal, stdout = "", stderr = "", outFileContent = null }) {
+function parseWorkerClose({ code, signal, stdout = "", outFileContent = null }) {
   const fromOutFile = typeof outFileContent === "string"
   const rawOut = fromOutFile ? outFileContent : stdout
   const lastLine = rawOut.trim().split("\n").at(-1) || ""
@@ -220,14 +237,13 @@ function parseWorkerClose({ code, signal, stdout = "", stderr = "", outFileConte
     if ((code === 0 || fromOutFile) && msg?.ok && validDeviceToken(tok)) {
       return { ok: true, token: tok, ms: msg.ms ?? 0, error: null }
     }
-    return { ok: false, token: "", ms: 0, error: `${msg?.reason || "exit-" + code}` }
+    return { ok: false, token: "", ms: 0, error: WORKER_REASONS.has(msg?.reason) ? msg.reason : `exit-${code}` }
   } catch {
-    const errTail = String(stderr || "").trim().replace(/\s+/g, " ").slice(0, 160)
     return {
       ok: false,
       token: "",
       ms: 0,
-      error: `bad-json-exit-${code}${signal ? "-sig-" + signal : ""}${errTail ? ":" + errTail : ""}`,
+      error: `bad-json-exit-${code}${signal ? "-sig-" + signal : ""}`,
     }
   }
 }
@@ -283,8 +299,6 @@ function spawnWorkerOnce(rt) {
     let settled = false
     const stdout = []
     let stdoutBytes = 0
-    let stderr = ""
-    let stderrBytes = 0
     let outPoll = null
     let killTimer
     const cleanupOutFile = () => {
@@ -306,12 +320,12 @@ function spawnWorkerOnce(rt) {
     let child
     try {
       child = spawn(cmd, args, {
-        stdio: ["ignore", outFileLinux ? "ignore" : "pipe", "pipe"],
+        stdio: ["ignore", outFileLinux ? "ignore" : "pipe", "ignore"],
         windowsHide: true,
         env: baseEnv,
       })
-    } catch (e) {
-      return done({ tok: "", err: `spawn-failed:${e?.code || e?.message || e}`, structural: true })
+    } catch {
+      return done({ tok: "", err: "spawn-failed", structural: true })
     }
     killTimer = setTimeout(() => {
       try { child.kill("SIGKILL") } catch {}
@@ -327,7 +341,7 @@ function spawnWorkerOnce(rt) {
       if (outFileContent === FILE_TOO_LARGE) {
         return done({ tok: "", err: "worker-output-too-large", structural: false })
       }
-      const parsed = parseWorkerClose({ code, signal, stdout: Buffer.concat(stdout, stdoutBytes).toString("utf8"), stderr, outFileContent })
+      const parsed = parseWorkerClose({ code, signal, stdout: Buffer.concat(stdout, stdoutBytes).toString("utf8"), outFileContent })
       if (parsed.ok) return done({ tok: parsed.token, ms: parsed.ms, err: null, structural: false })
       done({ tok: "", err: parsed.error, structural: code === 1 })
     }
@@ -357,15 +371,8 @@ function spawnWorkerOnce(rt) {
         stdout.push(chunk)
       })
     }
-    if (child.stderr) {
-      child.stderr.on("data", (chunk) => {
-        const kept = chunk.subarray(0, MAX_WORKER_STDERR_BYTES - stderrBytes)
-        stderr += kept.toString("utf8")
-        stderrBytes += kept.length
-      })
-    }
-    child.on("error", (e) => {
-      done({ tok: "", err: `child-error:${e?.code || e?.message || e}`, structural: true })
+    child.on("error", () => {
+      done({ tok: "", err: "child-error", structural: true })
     })
     child.on("close", (code, signal) => {
       if (settled) return
@@ -437,6 +444,7 @@ export async function getTuringToken() {
 export async function attachTuringToken(site, headers, account, signal) {
   if (!site || site.ai || account?.source === "key") return false
   signal?.throwIfAborted()
+  if (disabled()) return false
   const pending = getTuringToken()
   let abort
   let tok
@@ -450,7 +458,10 @@ export async function attachTuringToken(site, headers, account, signal) {
   } finally {
     if (abort) signal.removeEventListener("abort", abort)
   }
-  if (!tok) return false
+  if (!tok) {
+    if (failOpen()) return false
+    throw new TuringTokenUnavailableError(getTuringStatus().lastError || "shim-not-installed")
+  }
   if (headers instanceof Headers) {
     headers.set("X-Device-Token", tok)
     headers.delete("X-Machine-ID")
@@ -466,8 +477,14 @@ export async function attachTuringToken(site, headers, account, signal) {
   return true
 }
 
-export function getTuringStatus() {
+export function getTuringStatus({ checkOnDisk = false } = {}) {
   const rt = resolveRuntime()
+  let onDiskError = null
+  if (checkOnDisk) {
+    if (!rt) onDiskError = "sdk-missing"
+    else if (rt.mode === "file") onDiskError = readTokenFile(rt.sdkDir).error
+    else if (!(rt.nativeFile ? winSdk.isDomesticSdk(rt.sdkDir, rt.nativeFile) : isDomesticSdk(rt.sdkDir))) onDiskError = "sdk-non-domestic"
+  }
   return {
     disabled: disabled(),
     mode: rt ? rt.mode : null,
@@ -477,6 +494,7 @@ export function getTuringStatus() {
     ageMs: cache ? Date.now() - cache.fetchedAt : null,
     lastMs: cache ? cache.ms : null,
     lastError,
+    ...(checkOnDisk ? { onDiskError } : {}),
   }
 }
 

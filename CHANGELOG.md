@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow `<upstream>-turing.<patch>`.
 
+## [0.2.92-turing.5] - 2026-12-30
+
+### Added
+
+- Ship sanitized Magpie tuning examples and `npm run configure-magpie` with dry-run preview, single/pool profiles, and private backups outside the Magpie directory.
+- 提供脱敏的 Magpie 配置示例及 `npm run configure-magpie`，支持预览、单号或账号池档位，并在 Magpie 目录外保存私有备份。
+
+### Fixed
+
+- Stop guarded domestic OAuth requests before sending when a device token is unavailable. Chat and speech return `503 turing_token_unavailable` and keep the OAuth sign-in.
+- 设备令牌不可用时，在发送前拦截受保护的国内 OAuth 请求。聊天和语音返回 `503 turing_token_unavailable`，保留 OAuth 登录。
+- Copy the verified macOS SDK into the local shim so it keeps working after the desktop app is removed. Canonicalize installer test checkout paths for macOS `/tmp`.
+- 将校验过的 macOS SDK 复制到本地桥接目录，移除桌面端后仍可使用。规范化安装测试的检出路径以兼容 macOS 的 `/tmp`。
+
 ## [0.2.92-turing.4] - 2026-12-29
 
 ### Added

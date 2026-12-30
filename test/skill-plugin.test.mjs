@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { delimiter, dirname, isAbsolute, join, posix, relative, sep } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
@@ -49,7 +49,7 @@ test("standalone skill links resolve inside the distributed skill or on the web"
 })
 
 test("Bash installer adds the provider and self-tests the token file without local SDK setup", { skip: process.platform === "win32" }, (t) => {
-  const fixture = mkdtempSync(join(tmpdir(), "wb-file-install-"))
+  const fixture = realpathSync(mkdtempSync(join(tmpdir(), "wb-file-install-")))
   t.after(() => rmSync(fixture, { recursive: true, force: true }))
   const checkout = join(fixture, "provider checkout")
   const bin = join(fixture, "bin")
@@ -128,8 +128,11 @@ test("npm archive contains every relative runtime dependency and no native binar
   const [archive] = JSON.parse(output)
   const paths = archive.files.map(file => file.path)
   const files = new Set(paths)
-  const runtimeEntries = ["index.mjs", "opencode.mjs", "opencode2.mjs", "turing-token.mjs", "turing-worker.cjs", "windows-client.mjs"]
+  const runtimeEntries = ["index.mjs", "opencode.mjs", "opencode2.mjs", "turing-token.mjs", "turing-worker.cjs", "windows-client.mjs", "scripts/configure-magpie.mjs"]
   for (const file of runtimeEntries) assert.ok(files.has(file), `missing runtime entry ${file}`)
+  for (const file of readdirSync(new URL("../examples/magpie", import.meta.url))) {
+    assert.ok(files.has(`examples/magpie/${file}`), `missing config example ${file}`)
+  }
   assert.deepEqual(paths.filter(file => /\.(node|dll|dylib|exe)$/i.test(file)), [])
 
   // Cover literal ESM imports/re-exports, require(), and URL-based worker paths.

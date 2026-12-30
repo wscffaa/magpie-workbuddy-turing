@@ -1,0 +1,8 @@
+{
+  "trayUsageEvery": 30,
+  "workbuddyCheckin": true,
+  "pluginCheckins": {
+    "workbuddy": true,
+    "workbuddy-ai": true
+  }
+}

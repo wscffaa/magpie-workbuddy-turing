@@ -29,7 +29,7 @@ For WSL2, clone into a writable directory under `/mnt/c` and enter the checkout.
 
 | Host | Setup |
 | --- | --- |
-| macOS `darwin` (`arm64` or `x86_64`) | Install WorkBuddy CN at `/Applications/WorkBuddy.app`, Node.js 20+ and Xcode Command Line Tools. Run `bash install.sh`. Setup symlinks the local SDK and compiles `shim/cfpump.c` to drive `CFRunLoopRunInMode`. |
+| macOS `darwin` (`arm64` or `x86_64`) | Install WorkBuddy CN at `/Applications/WorkBuddy.app`, Node.js 20+ and Xcode Command Line Tools. Run `bash install.sh`. Setup copies the verified domestic SDK (about 2 MB) to the local shim directory and compiles `shim/cfpump.c` to drive `CFRunLoopRunInMode`. |
 | Linux WSL2 | Install WorkBuddy CN and `node.exe` on the Windows host. Clone under `/mnt/c` so the Windows worker can access the checkout, then run `bash install.sh`. Setup detects the Windows install and uses WSL2 interop. |
 | Standalone headless Linux `x86_64` (recommended) | Install Node.js 20+, `wine64`, `p7zip-full`, `curl`, `unzip` and `python3`, then run `bash install.sh`. Setup extracts the official ~2 MB `win32-x64` SDK from a SHA-256-verified installer, verifies official `node.exe` and invokes the SDK with an atomic file handoff. |
 | Linux `arm64` or container with an authorized token file | Use the token-file install steps below. The authorized producer supplies and rotates the SDK-issued token. |
@@ -47,7 +47,20 @@ bash install.sh
 npm run test:live
 ```
 
-The installer skips local shim setup, adds the provider through the Magpie CLI and runs the file-mode self-test. Set the same variable in the Magpie service or container environment and restart Magpie if it was already running. After installing the provider in any mode, run `magpie plugin off @magpie-community/opencode-workbuddy-auth` in the same Magpie instance to avoid duplicate providers.
+The installer skips local shim setup, adds the provider through the Magpie CLI and runs the file-mode self-test. Set the same variable in the Magpie service or container environment and restart Magpie if it was already running. For long-running Linux pools, Wine uses a virtualized fingerprint (roughly 1,070 token characters). If an authorized Mac or Windows host can rotate its native SDK output (often around 1,180 characters), mount that output read-only to keep the producer environment stable. Token length cannot establish acceptance.
+
+## Configure Magpie
+
+From the provider checkout, preview the plan and check the listed warnings. Quit Magpie before applying.
+
+```sh
+npm run configure-magpie -- --dry-run
+npm run configure-magpie
+```
+
+Select `--profile single` for four requests per minute or `--profile pool` for five. Auto-select uses the pool profile for two or more domestic accounts. The tuner sets ordered domestic routing with two concurrent sessions, keeps the usage poll interval at least 30 minutes, and enables domestic check-in. The [examples/magpie/ configuration pack](https://github.com/wscffaa/magpie-workbuddy-turing/tree/main/examples/magpie) explains the optional international fallback group and why the examples exclude `hy4.1-flash`.
+
+Disable `@magpie-community/opencode-workbuddy-auth` and `magpie-workbuddy-plus` in the target Magpie instance. Sign out inside `WorkBuddy.app` for Magpie accounts so two clients cannot spend the same single-use refresh token. The macOS copy continues to work after closing or removing the app.
 
 ## Verification
 
@@ -62,6 +75,7 @@ The unit suite uses fixtures. The live self-test uses either a local SDK (`nativ
 ## Troubleshooting
 
 - **`401` or `12153`** — Check the selected SDK and client installation. The five CN hooks cover OAuth and refresh (`call`), quota or check-in (`meterAsked`), `/v3/config`, speech and chat. Stagger re-logins, keep each account signed in to one client and avoid aggressive billing polling.
+- **`503 turing_token_unavailable`** — Eligible CN requests stop before sending and leave the saved OAuth sign-in in place. A Magpie Plugins UI install alone does not set up a usable local token source. From the provider checkout run `bash install.sh` or `npm run setup-shim` (Windows: `install.ps1`), then `npm run test:live`. In file mode, check the producer and mount.
 - **`503 model_swapped`** — Check requested and served model IDs. The default guard rejects `hy4.1-flash` → `hy4.1-flash-free` as an alias change. Follow the existing Magpie failover flow.
 - **`token-file-invalid-size`** — Check for a regular file of 1 to 65,536 bytes. JSON formatting and trailing newlines count toward the limit.
 - **Headless Wine startup** — Verify that setup ran `wineboot --init` for the dedicated Wine prefix. Check whether an inherited `LD_PRELOAD` affects Wine. Setup and the Wine worker clear it for their child processes.

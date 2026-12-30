@@ -2,16 +2,7 @@
 
 const path = require('node:path');
 
-const appPath = process.env.WORKBUDDY_APP_PATH || '/Applications/WorkBuddy.app';
-const sdkPath = path.join(
-  appPath,
-  'Contents',
-  'Resources',
-  'app.asar.unpacked',
-  'native',
-  'turing-sdk',
-);
-const upstream = require(sdkPath);
+const upstream = require(path.join(__dirname, 'sdk'));
 const cfpump = require(path.join(__dirname, 'cfpump.node'));
 
 module.exports = {

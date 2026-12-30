@@ -1,0 +1,25 @@
+{
+  "providers": [
+    {
+      "id": "workbuddy",
+      "routing": "order",
+      "maxSessions": 2,
+      "maxRPM": 5,
+      "models": ["deepseek-v4.1-flash", "deepseek-v4-pro", "glm-5.4", "minimax-m4"]
+    },
+    {
+      "id": "workbuddy-ai",
+      "routing": "rotate",
+      "maxSessions": 3,
+      "maxRPM": 6,
+      "models": ["deepseek-v4.1-flash", "kimi-k3.2-flash"]
+    }
+  ],
+  "groups": [
+    {
+      "id": "workbuddy-flash",
+      "routing": "order",
+      "members": ["workbuddy/deepseek-v4.1-flash", "workbuddy-ai/deepseek-v4.1-flash"]
+    }
+  ]
+}

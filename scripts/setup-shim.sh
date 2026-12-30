@@ -23,7 +23,8 @@ verify_domestic_variant() {
 
 setup_macos() {
   local app_path="${WORKBUDDY_APP_PATH:-/Applications/WorkBuddy.app}"
-  local sdk_release_dir="$app_path/Contents/Resources/app.asar.unpacked/native/turing-sdk/build/Release"
+  local sdk_src="$app_path/Contents/Resources/app.asar.unpacked/native/turing-sdk"
+  local sdk_release_dir="$sdk_src/build/Release"
 
   if [[ ! -f "$sdk_release_dir/turing_sdk.node" ]]; then
     echo "error: WorkBuddy CN native SDK not found at:" >&2
@@ -32,7 +33,12 @@ setup_macos() {
     exit 1
   fi
 
+  if [[ ! -f "$sdk_release_dir/turing-sdk-variant.json" ]]; then
+    echo "error: WorkBuddy CN SDK is missing its domestic variant marker." >&2
+    exit 1
+  fi
   verify_domestic_variant "$sdk_release_dir/turing-sdk-variant.json"
+  verify_domestic_variant "$sdk_src/turing-sdk-variant.json"
 
   if ! command -v clang >/dev/null 2>&1; then
     echo "error: clang is required on macOS. Run: xcode-select --install" >&2
@@ -45,14 +51,15 @@ setup_macos() {
 
   mkdir -p "$SHIM_DIR/build/Release"
   chmod 700 "$SHIM_DIR"
+
+  rm -rf "$SHIM_DIR/sdk"
+  cp -pR "$sdk_src" "$SHIM_DIR/sdk"
+  ln -sfn "../../sdk/build/Release/turing_sdk.node" "$SHIM_DIR/build/Release/turing_sdk.node"
+  ln -sfn "../../sdk/build/Release/turing-sdk-variant.json" "$SHIM_DIR/build/Release/turing-sdk-variant.json"
+
   cp "$REPO_ROOT/shim/cfpump.c" "$SHIM_DIR/cfpump.c"
   cp "$REPO_ROOT/shim/index.cjs" "$SHIM_DIR/index.cjs"
   cp "$REPO_ROOT/shim/package.json" "$SHIM_DIR/package.json"
-
-  ln -sfn "$sdk_release_dir/turing_sdk.node" "$SHIM_DIR/build/Release/turing_sdk.node"
-  if [[ -f "$sdk_release_dir/turing-sdk-variant.json" ]]; then
-    ln -sfn "$sdk_release_dir/turing-sdk-variant.json" "$SHIM_DIR/build/Release/turing-sdk-variant.json"
-  fi
 
   echo "Compiling cfpump.node for macOS $ARCH -> $SHIM_DIR/cfpump.node ..."
   clang -arch "$ARCH" -bundle -undefined dynamic_lookup -O2 \

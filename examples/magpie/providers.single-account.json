@@ -1,0 +1,11 @@
+{
+  "providers": [
+    {
+      "id": "workbuddy",
+      "routing": "order",
+      "maxSessions": 2,
+      "maxRPM": 4,
+      "models": ["deepseek-v4.1-flash", "deepseek-v4-pro", "glm-5.4", "minimax-m4"]
+    }
+  ]
+}
