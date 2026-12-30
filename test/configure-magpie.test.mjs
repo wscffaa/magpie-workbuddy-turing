@@ -77,6 +77,36 @@ test("dry run reads flat domestic OAuth keys and reports preflight with no write
   assert.equal(existsSync(unexpected), false)
 })
 
+test("plugin inspection resolves npm specs, honors off flags and redacts unsafe selectors", t => {
+  const f = fixture(t)
+  const stock = "@magpie-community/opencode-workbuddy-auth"
+  const plus = "magpie-workbuddy-plus"
+  const warnings = () => success(f.run("--dry-run")).warnings.filter(warning => warning.includes("conflicting plugin"))
+  f.write("plugins.json", { plugins: [{ spec: `npm:${stock}@0.2.92` }, { spec: `npm:${plus}` }] })
+  assert.deepEqual(warnings(), [stock + "@0.2.92", plus].map(spec =>
+    `Disable conflicting plugin in the target Magpie instance with 'magpie plugin off npm:${spec}'.`))
+
+  f.write("plugins.json", { plugins: [
+    { spec: `npm:${stock}@0.2.92`, off: true },
+    { spec: `npm:${plus}`, off: true },
+    { package: stock, enabled: false },
+    { id: plus, disabled: true },
+  ] })
+  assert.deepEqual(warnings(), [])
+
+  f.write("plugins.json", { plugins: [stock, { name: plus }] })
+  assert.deepEqual(warnings(), [stock, plus].map(id =>
+    `Disable conflicting plugin in the target Magpie instance with 'magpie plugin off ${id}'.`))
+
+  const privateSpec = `npm:${stock}@file:${f.root}`
+  f.write("plugins.json", { plugins: [{ spec: privateSpec }, { package: `npm:${plus}@^0.2.0` }, { spec: account }] })
+  const checks = warnings()
+  assert.deepEqual(checks, [
+    `Disable conflicting plugin ${stock} in the target Magpie Plugins settings.`,
+    `Disable conflicting plugin in the target Magpie instance with 'magpie plugin off "npm:${plus}@^0.2.0"'.`,
+  ])
+})
+
 test("apply preserves user config and syncs four private files, with a timestamped external backup", t => {
   const f = fixture(t)
   const group = { id: "custom", routing: "rotate", members: ["other/model"] }

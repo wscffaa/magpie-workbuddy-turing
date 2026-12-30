@@ -229,13 +229,13 @@ The command keeps usage polls at least 30 minutes apart and enables domestic che
 | `WORKBUDDY_TURING_SHIM_DIR` | `~/.local/share/magpie-workbuddy-turing-shim` on macOS / Linux, `%LOCALAPPDATA%\magpie-workbuddy-turing-shim` on Windows | Dedicated shim directory for setup, runtime and removal |
 | `WORKBUDDY_DEVICE_TOKEN_FILE` | unset | Takes precedence over all SDK settings at runtime. External token file path for Linux `arm64` or containers (accepts bare `v3:...` or `{"token":"v3:..."}` JSON, up to 64 KiB) |
 | `WORKBUDDY_WINE_BIN` | auto-detect | Custom `wine64` binary path on standalone Linux `x86_64` |
-| `WORKBUDDY_TURING_SDK_DIR` | auto-detect | SDK or shim directory at runtime, taking precedence over `WORKBUDDY_SDK_PATH` |
+| `WORKBUDDY_TURING_SDK_DIR` | auto-detect | SDK or shim directory at runtime, taking precedence over `WORKBUDDY_SDK_PATH`. On macOS, a shim requires `cfpump.node`. A raw SDK override requires a domestic variant marker. |
 | `WORKBUDDY_SDK_PATH` | unset | Unpacked Windows `turing-sdk` directory, taking precedence over the default shim |
 | `WORKBUDDY_NODE_BIN` | auto-detect | Explicit Node.js binary path on macOS / Windows |
 | `WORKBUDDY_APP_VERSION` | `5.13.2` | Client version passed to `sdk.configure()` |
 
 - **Does this touch `workbuddy-ai` (international)?** No. `site.ai === true` and API-key sessions return before any device-token call, verified by unit tests.
-- **Which OAuth requests get the token?** The CN gateway handles `/v2/plugin/auth/state` and `/v2/plugin/auth/token` before the account is known. `/v2/plugin/login/account` and `/v2/plugin/auth/token/refresh` skip attachment for known enterprise and iOA accounts. `/v2/plugin/accounts` keeps its original headers. If an eligible request has no usable device token, it stops locally by default.
+- **Which OAuth requests get the token?** The CN gateway handles `/v2/plugin/auth/state` and `/v2/plugin/auth/token` before the account is known. Account lookup, refresh, usage, model discovery, speech and chat use the device token for personal CN accounts. Known enterprise accounts, enterprise endpoints and iOA accounts use their existing authentication. `/v2/plugin/accounts` keeps its original headers. If an eligible request has no usable device token, it stops locally by default.
 - **`token-file-invalid-size`?** Check that the mounted file is regular and contains 1 to 65,536 bytes. Count the JSON envelope and whitespace in the file size.
 - **Custom Windows shim directory?** Set `WORKBUDDY_TURING_SHIM_DIR` to an absolute local path and use the same setting during setup, Magpie startup and removal. Start with an empty directory. Setup refuses to overwrite unrecognized nonempty directories.
 - **Windows SDK variant check failed?** Check `turing-sdk-variant.json` at the SDK root and under `build\Release`. Each file present must be valid JSON and specify `"variant": "domestic"`.

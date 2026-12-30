@@ -416,15 +416,11 @@ async function call(site, method, path, headers = {}, body, signal = AbortSignal
     ...headers,
   }
   const route = path.split("?", 1)[0]
-  const domain = String(headers["X-Domain"] ?? "").trim().toLowerCase()
   let attached = false
-  // Keep the device token on the CN OAuth gateway.
-  if (site === SITES.workbuddy && account?.source !== "key" && !enterpriseIdOf(account) &&
-      !Object.entries(reqHeaders).some(([name, value]) => name.toLowerCase() === "x-enterprise-id" && String(value ?? "").trim()) &&
-      (!domain || domain === "www.workbuddy.cn" || domain === "copilot.tencent.com") &&
-      (route === "/v2/plugin/auth/state" || route === "/v2/plugin/auth/token" ||
-       route === "/v2/plugin/auth/token/refresh" || route === "/v2/plugin/login/account")) {
-    attached = await attachTuringToken(site, reqHeaders, account, signal)
+  // The shared login gateway does not know the account on state and exchange requests.
+  if (route === "/v2/plugin/auth/state" || route === "/v2/plugin/auth/token" ||
+      route === "/v2/plugin/auth/token/refresh" || route === "/v2/plugin/login/account") {
+    attached = await attachPersonalTuringToken(site, reqHeaders, account, signal)
     signal?.throwIfAborted()
   }
   const res = await fetch(site.endpoint + path, {
@@ -465,6 +461,22 @@ function domainOf(site, a) {
 // copilot.tencent.com (product.ioa.json), as the client checks iOA first.
 const CLOUD_HOSTED = [/^[a-z0-9-]+\.sso\.copilot\.tencent\.com$/, /^[a-z0-9-]+\.copilot\.qq\.com$/, /^[a-z0-9-]+\.sso\.codebuddy\.cn$/]
 const IOA = new Set(["tencent.sso.copilot.tencent.com", "tencent.sso.codebuddy.cn"])
+const CN_DEVICE_GATEWAYS = new Set(["www.workbuddy.cn", "copilot.tencent.com"])
+
+function attachPersonalTuringToken(site, headers, account, signal, destination = site.endpoint) {
+  if (site.ai || account?.source === "key" || enterpriseIdOf(account)) return false
+  if (!URL.canParse(destination)) return false
+  const endpoint = new URL(destination)
+  if (endpoint.protocol !== "https:" || !CN_DEVICE_GATEWAYS.has(endpoint.host)) return false
+  const scope = headers instanceof Headers ? headers : new Headers(headers)
+  if (scope.get("x-enterprise-id")?.trim() || scope.get("x-tenant-id")?.trim()) return false
+  // iOA and enterprise domains can use the shared gateway with a different account scope.
+  for (const value of [account?.domain, scope.get("x-domain")]) {
+    const domain = typeof value === "string" ? value.trim().toLowerCase() : ""
+    if (domain && !CN_DEVICE_GATEWAYS.has(domain)) return false
+  }
+  return attachTuringToken(site, headers, account, signal)
+}
 
 // endpointOf is where a's requests go: its enterprise's own host for a
 // cloud-hosted enterprise's account, else the site's endpoint. Before
@@ -4724,8 +4736,9 @@ async function meterAsked(site, a, path, body = {}, signal = AbortSignal.timeout
   const headers = { "Content-Type": "application/json", Accept: "application/json", "User-Agent": agent,
     Authorization: "Bearer " + a.access, "X-User-Id": a.uid ?? "", "X-Domain": domainOf(site, a), "X-Product": "SaaS",
     "X-IDE-Type": "WorkBuddy", ...lang, ...enterpriseHeaders(a) }
-  await attachTuringToken(site, headers, a, signal)
-  return fetch(endpointOf(site, a) + path, {
+  const endpoint = endpointOf(site, a)
+  await attachPersonalTuringToken(site, headers, a, signal, endpoint)
+  return fetch(endpoint + path, {
     method: "POST",
     headers,
     body: JSON.stringify(body),
@@ -7091,8 +7104,9 @@ async function liveModels(site, a) {
   headers.set("User-Agent", cliAgent(site))
   headers.set("X-Requested-With", "XMLHttpRequest")
   headers.set("Accept", "application/json")
-  await attachTuringToken(site, headers, a)
-  const res = await fetch(endpointOf(site, a) + "/v3/config", { headers, signal: AbortSignal.timeout(15000) })
+  const endpoint = endpointOf(site, a)
+  await attachPersonalTuringToken(site, headers, a, undefined, endpoint)
+  const res = await fetch(endpoint + "/v3/config", { headers, signal: AbortSignal.timeout(15000) })
   const env = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(`${site.name}'s config: HTTP ${res.status}`)
   if (env.code) throw new Error(`${site.name}'s config: ${env.msg} (${env.code})`)
@@ -8078,8 +8092,9 @@ function makePlugin(site) {
     const mark = (r) => (ours.add(r), r)
     const ask = async (path, headers, b) => {
       try {
-        await attachTuringToken(site, headers, a, init?.signal)
-        return await fetch(endpointOf(site, a) + path, { method: "POST", headers, body: b, signal: init?.signal })
+        const endpoint = endpointOf(site, a)
+        await attachPersonalTuringToken(site, headers, a, init?.signal, endpoint)
+        return await fetch(endpoint + path, { method: "POST", headers, body: b, signal: init?.signal })
       } catch (e) {
         if (init?.signal?.aborted || e instanceof TuringTokenUnavailableError) throw e
         return mark(speechFailure(502, `${site.name} didn't answer the ${what} request: ${e?.message ?? e}`, "api_error"))
@@ -8390,8 +8405,10 @@ function makePlugin(site) {
               const z = gzipped(completion, b)
               if (z) headers.set("Content-Encoding", "gzip")
               else headers.delete("Content-Encoding")
-              await attachTuringToken(site, headers, a, init?.signal)
-              return fetch(moved(site, a, String(req ? req.url : input)), { ...init, method: init?.method ?? req?.method, headers, body: z ?? b }).then(
+              const endpoint = moved(site, a, String(req ? req.url : input))
+              const requestHeaders = new Headers(headers)
+              await attachPersonalTuringToken(site, requestHeaders, a, init?.signal, endpoint)
+              return fetch(endpoint, { ...init, method: init?.method ?? req?.method, headers: requestHeaders, body: z ?? b }).then(
                 (res) => emptyRefusal(site, a, res, init?.signal),
                 (e) => unanswered(site, a, z ?? b, e, init?.signal),
               )

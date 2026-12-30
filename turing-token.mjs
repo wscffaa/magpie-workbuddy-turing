@@ -1,12 +1,14 @@
 import { spawn } from "node:child_process"
-import { closeSync, constants, existsSync, fstatSync, mkdtempSync, openSync, readFileSync, readSync, rmSync } from "node:fs"
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync } from "node:fs"
+import { createRequire } from "node:module"
 import { homedir, tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { windowsRuntime, windowsWorkerEnv } from "./windows-client.mjs"
-import winSdk from "./shim/sdk.cjs"
+import sdkFiles from "./shim/sdk.cjs"
 
 const WORKER_PATH = fileURLToPath(new URL("./turing-worker.cjs", import.meta.url))
+const resolveEntry = createRequire(import.meta.url).resolve
 const REFRESH_INTERVAL_MS = 4 * 60 * 1000 // refresh at 4m (before ~5m upstream expiry)
 const TOKEN_MAX_AGE_MS = 5 * 60 * 1000    // never send a stale token older than 5m
 const FAIL_BACKOFF_MS = 60 * 1000
@@ -183,6 +185,30 @@ function loadLinuxRunner() {
   return null
 }
 
+function macNativeRuntime(dir, allowRaw) {
+  try {
+    dir = resolve(dir)
+    const release = join(dir, "build", "Release")
+    const addon = join(release, "turing_sdk.node")
+    const copy = join(dir, "sdk")
+    const pump = join(dir, "cfpump.node")
+    const isFile = path => statSync(path, { throwIfNoEntry: false })?.isFile() === true
+    const hasCopy = existsSync(copy)
+    const shimLayout = hasCopy || existsSync(join(dir, "cfpump.c")) || existsSync(pump) ||
+      lstatSync(addon, { throwIfNoEntry: false })?.isSymbolicLink()
+    const raw = allowRaw && !shimLayout &&
+      (isFile(join(dir, "turing-sdk-variant.json")) || isFile(join(release, "turing-sdk-variant.json")))
+    if (!raw && (!isFile(join(dir, "index.cjs")) || !isFile(pump))) return null
+    const nativeAddon = hasCopy ? join(copy, "build", "Release", "turing_sdk.node") : addon
+    if (!isFile(nativeAddon)) return null
+    resolveEntry(dir)
+    if (hasCopy) resolveEntry(copy)
+    return { mode: "native", sdkDir: dir, variantAddon: realpathSync(nativeAddon) }
+  } catch {
+    return null
+  }
+}
+
 function resolveRuntime() {
   const tokenFile = (process.env.WORKBUDDY_DEVICE_TOKEN_FILE || "").trim()
   if (tokenFile) {
@@ -191,6 +217,7 @@ function resolveRuntime() {
   if (process.platform === "win32") return windowsRuntime(DEFAULT_SHIM_DIRS)
   const envDir = (process.env.WORKBUDDY_TURING_SDK_DIR || "").trim()
   if (envDir) {
+    if (process.platform === "darwin") return macNativeRuntime(envDir, true)
     return existsSync(join(envDir, "build", "Release", "turing_sdk.node"))
       ? { mode: "native", sdkDir: envDir }
       : null
@@ -200,8 +227,10 @@ function resolveRuntime() {
     if (runner) return runner
   }
   for (const dir of resolveShimCandidates()) {
-    if (existsSync(join(dir, "index.cjs")) && existsSync(join(dir, "build", "Release", "turing_sdk.node")) &&
-        (process.platform !== "darwin" || existsSync(join(dir, "cfpump.node")))) {
+    if (process.platform === "darwin") {
+      const runtime = macNativeRuntime(dir, false)
+      if (runtime) return runtime
+    } else if (existsSync(join(dir, "index.cjs")) && existsSync(join(dir, "build", "Release", "turing_sdk.node"))) {
       return { mode: "native", sdkDir: dir }
     }
   }
@@ -225,6 +254,11 @@ function isDomesticSdk(sdkDir) {
   } catch {
     return false
   }
+}
+
+function runtimeIsDomestic(rt) {
+  const addon = rt.nativeFile ?? rt.variantAddon
+  return addon ? sdkFiles.isDomesticSdk(rt.sdkDir, addon) : isDomesticSdk(rt.sdkDir)
 }
 
 function parseWorkerClose({ code, signal, stdout = "", outFileContent = null }) {
@@ -267,7 +301,11 @@ function spawnWorkerOnce(rt) {
 
   if (rt.mode === "wine") {
     delete baseEnv.LD_PRELOAD
-    outTempDir = mkdtempSync(join(tmpdir(), "wb-turing-"))
+    try {
+      outTempDir = mkdtempSync(join(tmpdir(), "wb-turing-"))
+    } catch {
+      return Promise.resolve({ tok: "", err: "wine-tempdir-failed", structural: true })
+    }
     outFileLinux = join(outTempDir, "out.json")
     cmd = rt.wineBin
     args = [rt.nodeExe, toWinePath(WORKER_PATH), "token"]
@@ -306,16 +344,18 @@ function spawnWorkerOnce(rt) {
         clearInterval(outPoll)
         outPoll = null
       }
-      if (outTempDir) {
-        try { rmSync(outTempDir, { recursive: true, force: true }) } catch {}
+      try {
+        if (outTempDir) rmSync(outTempDir, { recursive: true, force: true })
+        return true
+      } catch {
+        return false
       }
     }
     const done = (res) => {
       if (settled) return
       settled = true
       clearTimeout(killTimer)
-      cleanupOutFile()
-      resolve(res)
+      resolve(cleanupOutFile() ? res : { tok: "", err: "wine-tempdir-failed", structural: true })
     }
     let child
     try {
@@ -400,8 +440,7 @@ async function spawnWorker() {
     nextRetryAt = Date.now() + FAIL_BACKOFF_MS
     return ""
   }
-  const domestic = rt.nativeFile ? winSdk.isDomesticSdk(rt.sdkDir, rt.nativeFile) : isDomesticSdk(rt.sdkDir)
-  if (!domestic) {
+  if (!runtimeIsDomestic(rt)) {
     lastError = "sdk-non-domestic"
     nextRetryAt = Date.now() + STRUCTURAL_BACKOFF_MS
     return ""
@@ -479,14 +518,15 @@ export async function attachTuringToken(site, headers, account, signal) {
 
 export function getTuringStatus({ checkOnDisk = false } = {}) {
   const rt = resolveRuntime()
+  const isDisabled = disabled()
   let onDiskError = null
   if (checkOnDisk) {
     if (!rt) onDiskError = "sdk-missing"
     else if (rt.mode === "file") onDiskError = readTokenFile(rt.sdkDir).error
-    else if (!(rt.nativeFile ? winSdk.isDomesticSdk(rt.sdkDir, rt.nativeFile) : isDomesticSdk(rt.sdkDir))) onDiskError = "sdk-non-domestic"
+    else if (!runtimeIsDomestic(rt)) onDiskError = "sdk-non-domestic"
   }
   return {
-    disabled: disabled(),
+    disabled: isDisabled,
     mode: rt ? rt.mode : null,
     sdkDir: rt ? rt.sdkDir : null,
     cached: !!cache,
@@ -494,7 +534,7 @@ export function getTuringStatus({ checkOnDisk = false } = {}) {
     ageMs: cache ? Date.now() - cache.fetchedAt : null,
     lastMs: cache ? cache.ms : null,
     lastError,
-    ...(checkOnDisk ? { onDiskError } : {}),
+    ...(checkOnDisk ? { onDiskError, readyOnDisk: !isDisabled && onDiskError === null } : {}),
   }
 }
 

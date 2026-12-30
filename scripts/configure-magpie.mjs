@@ -84,12 +84,33 @@ function desktopStatus() {
   }
 }
 
+const npmVersion = /^(?:[~^]|[<>]=?|=)? *v?(?:\d+|x|\*)(?:\.(?:\d+|x|\*)){0,2}(?:-[a-z0-9.-]+)?(?:\+[a-z0-9.-]+)?$/i
+
+function conflictPlugin(value) {
+  if (typeof value !== "string") return null
+  const spec = value.trim()
+  const match = /^(?:npm:)?(@[^/@]+\/[^@]+|[^@]+)(?:@(.*))?$/.exec(spec)
+  if (!match || !conflicts.includes(match[1])) return null
+  const [, id, version] = match
+  const safeRange = version === undefined || version.split(/ *\|\| */).every(range =>
+    range.trim().replace(/([~^<>=]+) +/g, "$1").split(/ +- +| +/).every(term => npmVersion.test(term)))
+  return { id, selector: safeRange ? spec : null }
+}
+
 function enabledPlugins(config) {
   const rows = config?.plugins ?? config
-  const enabled = plugin => !!plugin && plugin.enabled !== false && plugin.disabled !== true && plugin.active !== false
-  return conflicts.filter(id => Array.isArray(rows)
-    ? rows.some(row => row === id || (enabled(row) && [row.id, row.name, row.package, row.spec].includes(id)))
-    : record(rows) && enabled(rows[id]))
+  const entries = Array.isArray(rows) ? rows.map(row => [null, row]) : record(rows) ? Object.entries(rows) : []
+  const enabled = new Map()
+  for (const [key, row] of entries) {
+    if (!row || row.off === true || row.enabled === false || row.disabled === true || row.active === false) continue
+    const details = record(row) ? [row.spec, key, row.name, row.package, row.id] : [row, key]
+    const plugin = details.map(conflictPlugin).find(Boolean)
+    if (!plugin) continue
+    // Magpie resolves the installed spec exactly. A local spec is never printed.
+    if (typeof row.spec === "string" && !conflictPlugin(row.spec)) plugin.selector = null
+    enabled.set(plugin.selector ?? `manual:${plugin.id}`, plugin)
+  }
+  return enabled.values()
 }
 
 function checkPlugins(configDir, dryRun, noCli, warnings) {
@@ -114,8 +135,13 @@ function checkPlugins(configDir, dryRun, noCli, warnings) {
   if (!config) {
     warnings.push("Plugin status is unverified. In the target Magpie instance, check 'magpie plugin list' for the stock WorkBuddy plugin and magpie-workbuddy-plus.")
   }
-  for (const id of enabledPlugins(config)) {
-    warnings.push(`Disable conflicting plugin in the target Magpie instance with 'magpie plugin off ${id}'.`)
+  for (const { id, selector } of enabledPlugins(config)) {
+    if (!selector) {
+      warnings.push(`Disable conflicting plugin ${id} in the target Magpie Plugins settings.`)
+      continue
+    }
+    const arg = /^[a-z0-9:@/._+-]+$/i.test(selector) ? selector : `"${selector}"`
+    warnings.push(`Disable conflicting plugin in the target Magpie instance with 'magpie plugin off ${arg}'.`)
   }
 }
 
@@ -288,7 +314,7 @@ function configure() {
   }
   const changes = files.filter(file => !file.before || !file.before.data.equals(file.data) ||
     (process.platform !== "win32" && file.before.mode !== 0o600))
-  const { mode, disabled, onDiskError } = getTuringStatus({ checkOnDisk: true })
+  const { mode, disabled, onDiskError, readyOnDisk } = getTuringStatus({ checkOnDisk: true })
   if (onDiskError) warnings.push(`Device-token preflight: ${onDiskError}. ${TURING_SETUP}.`)
   if (disabled) warnings.push("Device-token attachment is disabled. Unset MAGPIE_WORKBUDDY_DEVICE_TOKEN to enable it.")
   let desktop
@@ -311,7 +337,7 @@ function configure() {
     changes: changes.map(file => basename(file.path)),
     settings: { trayUsageEvery: newSettings.trayUsageEvery, workbuddyCheckin: true, pluginCheckins: { workbuddy: true } },
     workbuddy: { routing: "order", maxSessions: 2, maxRPM: workbuddy.maxRPM, removedHy41Flash: previous?.models?.includes("hy4.1-flash") === true },
-    deviceToken: { readyOnDisk: !disabled && !onDiskError, mode },
+    deviceToken: { readyOnDisk, mode },
     desktop,
     warnings,
   }

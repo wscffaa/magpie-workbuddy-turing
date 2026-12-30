@@ -68,6 +68,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
       - name: Verify cfpump.c compiles cleanly on macOS
         run: |
           clang -arch "$(uname -m)" -bundle -undefined dynamic_lookup -O2 -Wall -Wextra -Werror \
@@ -75,6 +80,9 @@ jobs:
             -o /tmp/cfpump.node \
             shim/cfpump.c
           ls -lh /tmp/cfpump.node
+
+      - name: Run unit tests through the macOS temporary directory symlink
+        run: TMPDIR=/tmp npm test
 
   verify-windows:
     runs-on: windows-latest

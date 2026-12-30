@@ -11,7 +11,7 @@ description: >-
 
 - Use the official WorkBuddy CN SDK from the local client, or the official SDK archive verified with SHA-256 by Linux setup. This repository ships zero proprietary binaries.
 - Keep `workbuddy-ai` and API-key sessions on their existing request paths. A short-lived worker acquires the device token for CN and shares a four-minute in-memory cache across concurrent requests.
-- The domestic OAuth state and token routes run before the account domain or enterprise identity is known. Once that context is available, the account lookup and refresh skip device-token attachment for known enterprise and iOA accounts. The accounts list keeps its original headers.
+- The domestic OAuth state and token routes run before the account domain or enterprise identity is known. Once that context is available, only personal CN OAuth uses the device token. Enterprise and iOA requests keep their existing authentication, and the accounts list keeps its original headers.
 - Keep `servedGuard` strict. With the default `allow_free_alias` setting, a response that says it served a different model returns `503 model_swapped`. Magpie can try another account or provider.
 - Keep OAuth credentials and device-token file contents out of logs and chats. Before running an install or uninstall command, confirm which Magpie instance and shim directory it will modify.
 

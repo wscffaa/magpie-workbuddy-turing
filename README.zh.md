@@ -229,13 +229,13 @@ npm run configure-magpie
 | `WORKBUDDY_TURING_SHIM_DIR` | macOS / Linux 为 `~/.local/share/magpie-workbuddy-turing-shim`，Windows 为 `%LOCALAPPDATA%\magpie-workbuddy-turing-shim` | 安装、运行和卸载时使用的桥接模块专用目录 |
 | `WORKBUDDY_DEVICE_TOKEN_FILE` | 未设置 | 运行时优先于所有 SDK 设置。Linux `arm64` 或容器环境下读取外部同步的 token 文件（支持纯文本 `v3:...` 或 `{"token":"v3:..."}` JSON，上限 64 KiB） |
 | `WORKBUDDY_WINE_BIN` | 自动查找 | Linux `x86_64` 手动指定 `wine64` 可执行文件路径 |
-| `WORKBUDDY_TURING_SDK_DIR` | 自动查找 | 运行时指定 SDK 或桥接目录，优先于 `WORKBUDDY_SDK_PATH` |
+| `WORKBUDDY_TURING_SDK_DIR` | 自动查找 | 运行时指定 SDK 或桥接目录，优先于 `WORKBUDDY_SDK_PATH`。在 macOS 上，桥接目录需要 `cfpump.node`，直接指定原始 SDK 时需要国内版标记。 |
 | `WORKBUDDY_SDK_PATH` | 未设置 | Windows 上直接指定解包后的 `turing-sdk` 目录，优先于默认桥接模块 |
 | `WORKBUDDY_NODE_BIN` | 自动查找 | macOS / Windows 手动指定子进程 Node.js 路径 |
 | `WORKBUDDY_APP_VERSION` | `5.13.2` | 传给 `sdk.configure()` 的客户端版本号 |
 
 - **会影响国际版 `workbuddy-ai` 吗？** 不会。`site.ai === true` 和 API Key 模式不会进入设备头逻辑，单测里专门校验了请求头不会被改动。
-- **哪些 OAuth 请求会携带令牌？** 国内版网关在账号身份明确前处理 `/v2/plugin/auth/state` 和 `/v2/plugin/auth/token`。如果已知账号属于企业或 iOA，`/v2/plugin/login/account` 和 `/v2/plugin/auth/token/refresh` 会跳过设备令牌。`/v2/plugin/accounts` 保留原请求头。受保护的请求在缺少可用设备令牌时默认在本地终止。
+- **哪些 OAuth 请求会携带令牌？** 国内版网关在账号身份明确前处理 `/v2/plugin/auth/state` 和 `/v2/plugin/auth/token`。个人国内版账号在查账号、续期、查用量、拉取模型列表、语音和聊天时使用设备令牌。已知企业账号、企业端点和 iOA 账号沿用各自的认证方式。`/v2/plugin/accounts` 保留原请求头。受保护的请求在缺少可用设备令牌时默认在本地终止。
 - **遇到 `token-file-invalid-size`？** 检查挂载的是普通文件，大小介于 1 和 65,536 字节。JSON 封装和空白字符都计入文件大小。
 - **如何自定义 Windows 桥接目录？** 将 `WORKBUDDY_TURING_SHIM_DIR` 设为本机专用目录的绝对路径，安装、启动 Magpie 和卸载时保持一致。初次安装请使用空目录，脚本会拒绝覆盖无法识别的非空目录。
 - **Windows 上 SDK 的 `variant` 校验失败怎么办？** 检查 SDK 根目录和 `build\Release` 中的 `turing-sdk-variant.json`。每份现有文件都必须是有效的 JSON，且包含 `"variant": "domestic"`。
