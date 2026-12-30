@@ -603,6 +603,56 @@ test("CN chat, speech, usage, models and refresh stop before fetch and keep the 
   assert.equal(save.mock.callCount(), 0)
 })
 
+test("caller tenant and enterprise headers cannot change a saved personal account's device-token scope", async t => {
+  const { WorkBuddyAuthPlugin, _internal: { SITES } } = await import("../index.mjs")
+  const root = mkdtempSync(join(tmpdir(), "wb-personal-scope-"))
+  const tokenFile = join(root, "token")
+  const token = "v3:" + "T".repeat(1100)
+  setTestEnv(t, { WORKBUDDY_DEVICE_TOKEN_FILE: tokenFile, MAGPIE_WORKBUDDY_DEVICE_TOKEN: "1", MAGPIE_WORKBUDDY_FAIL_OPEN: "0" })
+  t.after(() => {
+    _test.resetCache()
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  const account = { type: "oauth", source: "oauth", uid: "personal-fixture", domain: "www.workbuddy.cn",
+    access: "fixture-access", refresh: "fixture-refresh", expires: Date.now() + 3600_000 }
+  const plugin = await WorkBuddyAuthPlugin({ client: {} })
+  const loader = await plugin.auth.loader(async () => account)
+  const url = SITES.workbuddy.endpoint + "/v2/chat/completions"
+  const body = JSON.stringify({ model: "deepseek-v4.1-flash", reasoning_effort: "low", messages: [{ role: "user", content: "fixture" }] })
+  const init = { method: "POST", body }
+  const sends = [
+    () => loader.fetch(url, { ...init, headers: { "X-Tenant-ID": "fixture-stale-tenant" } }),
+    () => loader.fetch(new Request(url, { ...init, headers: { "X-Enterprise-ID": "fixture-stale-enterprise" } })),
+  ]
+
+  await t.test("missing device token returns 503 before either request is sent", async sub => {
+    _test.resetCache()
+    const outbound = sub.mock.method(globalThis, "fetch", async () => new Response("fixture reply", { status: 418 }))
+    for (const send of sends) {
+      const response = await send()
+      assert.equal(response.status, 503)
+      assert.equal(response.headers.get("x-magpie-sign-in"), "kept")
+      assert.equal((await response.json()).error.code, "turing_token_unavailable")
+    }
+    assert.equal(outbound.mock.callCount(), 0)
+  })
+
+  await t.test("valid device token is attached and both stale scope headers are stripped", async sub => {
+    writeFileSync(tokenFile, token)
+    _test.resetCache()
+    const outbound = sub.mock.method(globalThis, "fetch", async () => new Response("fixture reply", { status: 418 }))
+    for (const send of sends) assert.equal((await send()).status, 418)
+    assert.equal(outbound.mock.callCount(), sends.length)
+    for (const { arguments: [, request] } of outbound.mock.calls) {
+      const headers = new Headers(request.headers)
+      assert.equal(headers.get("x-device-token") === token, true)
+      assert.equal(headers.has("x-tenant-id"), false)
+      assert.equal(headers.has("x-enterprise-id"), false)
+    }
+  })
+})
+
 test("enterprise and iOA OAuth keep all five routes and never get the personal device header", async t => {
   const { WorkBuddyAuthPlugin, _internal: { liveModels, SITES } } = await import("../index.mjs")
   const root = mkdtempSync(join(tmpdir(), "wb-enterprise-isolation-"))
@@ -632,7 +682,9 @@ test("enterprise and iOA OAuth keep all five routes and never get the personal d
       const calls = []
       sub.mock.method(globalThis, "fetch", async (url, init = {}) => {
         const { host, pathname } = new URL(url)
-        calls.push({ host, pathname, hasDeviceToken: new Headers(init.headers).has("x-device-token") })
+        const headers = new Headers(init.headers)
+        calls.push({ host, pathname, hasDeviceToken: headers.has("x-device-token"),
+          enterpriseId: headers.get("x-enterprise-id"), tenantId: headers.get("x-tenant-id") })
         if (pathname === refreshPath) return Response.json({ data: { accessToken: "fixture-renewed" } })
         if (pathname === "/v3/config") return Response.json({ data: { models: [] } })
         return new Response("fixture reply", { status: 418 })
@@ -644,7 +696,8 @@ test("enterprise and iOA OAuth keep all five routes and never get the personal d
           uid: scope.domain, expires: Date.now() + 3600_000, ...scope }
         const readAuth = async () => account
         const loader = await plugin.auth.loader(readAuth)
-        const send = (path, body) => loader.fetch(site.endpoint + path, { method: "POST", body: JSON.stringify(body) })
+        const send = (path, body) => loader.fetch(site.endpoint + path, { method: "POST", body: JSON.stringify(body),
+          headers: { "X-Enterprise-ID": "fixture-stale-enterprise", "X-Tenant-ID": "fixture-stale-tenant" } })
         assert.equal((await send(chatPath, { model: "deepseek-v4.1-flash", reasoning_effort: "low", messages: [{ role: "user", content: "fixture" }] })).status, 418)
         await send(speechPath, { input: "fixture" })
         assert.equal((await plugin.auth.usage(readAuth)).signIn, "kept")
@@ -654,6 +707,8 @@ test("enterprise and iOA OAuth keep all five routes and never get the personal d
           assert.ok(calls.some(call => call.pathname === pathname && call.host === host), `${scope.domain}: ${pathname}`)
         }
         assert.deepEqual(calls.filter(call => call.hasDeviceToken), [])
+        const expectedScope = scope.enterpriseId ?? null
+        assert.ok(calls.every(call => call.enterpriseId === expectedScope && call.tenantId === expectedScope), scope.domain)
       }
       assert.equal(getTuringStatus().lastError, null)
     })

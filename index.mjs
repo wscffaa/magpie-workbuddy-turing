@@ -417,10 +417,18 @@ async function call(site, method, path, headers = {}, body, signal = AbortSignal
   }
   const route = path.split("?", 1)[0]
   let attached = false
-  // The shared login gateway does not know the account on state and exchange requests.
   if (route === "/v2/plugin/auth/state" || route === "/v2/plugin/auth/token" ||
       route === "/v2/plugin/auth/token/refresh" || route === "/v2/plugin/login/account") {
-    attached = await attachPersonalTuringToken(site, reqHeaders, account, signal)
+    let scope = account
+    if (!scope) {
+      // Only the internal OAuth gateway may derive scope from headers before an account is known.
+      const oauthHeaders = new Headers(reqHeaders)
+      scope = {
+        domain: oauthHeaders.get("x-domain"),
+        enterpriseId: oauthHeaders.get("x-enterprise-id")?.trim() || oauthHeaders.get("x-tenant-id"),
+      }
+    }
+    attached = await attachPersonalTuringToken(site, reqHeaders, scope, signal)
     signal?.throwIfAborted()
   }
   const res = await fetch(site.endpoint + path, {
@@ -468,13 +476,9 @@ function attachPersonalTuringToken(site, headers, account, signal, destination =
   if (!URL.canParse(destination)) return false
   const endpoint = new URL(destination)
   if (endpoint.protocol !== "https:" || !CN_DEVICE_GATEWAYS.has(endpoint.host)) return false
-  const scope = headers instanceof Headers ? headers : new Headers(headers)
-  if (scope.get("x-enterprise-id")?.trim() || scope.get("x-tenant-id")?.trim()) return false
   // iOA and enterprise domains can use the shared gateway with a different account scope.
-  for (const value of [account?.domain, scope.get("x-domain")]) {
-    const domain = typeof value === "string" ? value.trim().toLowerCase() : ""
-    if (domain && !CN_DEVICE_GATEWAYS.has(domain)) return false
-  }
+  const domain = typeof account?.domain === "string" ? account.domain.trim().toLowerCase() : ""
+  if (domain && !CN_DEVICE_GATEWAYS.has(domain)) return false
   return attachTuringToken(site, headers, account, signal)
 }
 
@@ -1247,6 +1251,8 @@ function sign(site, a, headers) {
   headers.set("X-Agent-Purpose", "conversation")
   headers.set("X-IDE-Name", "WorkBuddy")
   headers.set("X-IDE-Version", appOf(site))
+  headers.delete("X-Enterprise-Id")
+  headers.delete("X-Tenant-Id")
   for (const [k, v] of Object.entries(enterpriseHeaders(a))) headers.set(k, v)
 }
 
