@@ -398,12 +398,52 @@ function nativeOf(site, model) {
 // ---- WorkBuddy's API ------------------------------------------------------
 
 class WBError extends Error {
-  constructor(message, code, status, said) {
+  constructor(message, code, status, said, category = "upstream_error") {
     super(message)
     this.code = code
     this.status = status
     this.said = said // as magpie's built-in (wbCall) worded it
+    this.category = category
   }
+}
+
+// The vendor's body is untrusted. Keep only a stable error category and the
+// status/code needed for recovery. Credentials and vendor paths never leave
+// this boundary, including when the error is kept in refusedSignIn state.
+function errorCategory(status, code, text = "") {
+  const said = String(text ?? "").toLowerCase()
+  if (Number(status) === 429) return "rate_limited"
+  if (Number(status) >= 500) return "upstream_error"
+  if (/invalid_grant|revoked/.test(said)) return "refresh_revoked"
+  if (Number(code) === 12153) return "refresh_failed"
+  if (Number(status) === 401) return "unauthorized"
+  if (Number(status) >= 400) return "request_rejected"
+  return "upstream_error"
+}
+
+function categoryText(category) {
+  return {
+    refresh_revoked: "refresh token revoked",
+    refresh_failed: "refresh token failed",
+    unauthorized: "unauthorized",
+    rate_limited: "rate limited",
+    request_rejected: "request rejected",
+    upstream_error: "upstream service error",
+    network_error: "network error",
+  }[category] ?? "upstream service error"
+}
+
+function safeVendorError(site, status, code, text = "") {
+  const category = errorCategory(status, code, text)
+  const marker = category === "refresh_revoked" && /invalid_grant/i.test(String(text)) ? "invalid_grant: " : ""
+  const said = `${marker}${categoryText(category)}`
+  const message = `${site.name}: ${said} (HTTP ${status ?? "unknown"}${code ? `, code ${code}` : ""})`
+  return { category, said, message }
+}
+
+function safeNetworkError(site) {
+  const error = new WBError(`${site.name}: ${categoryText("network_error")}`, undefined, undefined, categoryText("network_error"), "network_error")
+  return error
 }
 
 // call makes a request of WorkBuddy's plugin API, which answers
@@ -431,13 +471,19 @@ async function call(site, method, path, headers = {}, body, signal = AbortSignal
     attached = await attachPersonalTuringToken(site, reqHeaders, scope, signal)
     signal?.throwIfAborted()
   }
-  const res = await fetch(site.endpoint + path, {
-    method,
-    headers: reqHeaders,
-    body: body === undefined ? undefined : JSON.stringify(body),
-    signal,
-    ...(attached ? { redirect: "error" } : {}),
-  })
+  let res
+  try {
+    res = await fetch(site.endpoint + path, {
+      method,
+      headers: reqHeaders,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
+      ...(attached ? { redirect: "error" } : {}),
+    })
+  } catch (error) {
+    if (signal?.aborted) throw error
+    throw safeNetworkError(site)
+  }
   const text = await res.text()
   let env = {}
   try {
@@ -445,11 +491,13 @@ async function call(site, method, path, headers = {}, body, signal = AbortSignal
   } catch {}
   const code = Number.parseInt(env.code, 10) || 0
   if (!res.ok) {
-    const why = env.msg || env.message || env.error?.message || text.slice(0, 200) || res.statusText
-    const said = code ? env.msg || `error ${code}` : env.msg || statusText(res.status)
-    throw new WBError(`${site.name}: ${why} (HTTP ${res.status}${env.code ? ", code " + env.code : ""})`, env.code, res.status, said)
+    const safe = safeVendorError(site, res.status, code, env.msg || env.message || env.error?.message || text)
+    throw new WBError(safe.message, code, res.status, safe.said, safe.category)
   }
-  if (env.code) throw new WBError(`${site.name}: ${env.msg || "error"} (${env.code})`, env.code, res.status, env.msg || `error ${code}`)
+  if (env.code) {
+    const safe = safeVendorError(site, res.status, code, env.msg || env.message || env.error?.message || "")
+    throw new WBError(safe.message, code, res.status, safe.said, safe.category)
+  }
   return env.data
 }
 
@@ -603,8 +651,72 @@ function agedTurn(site, key) {
 const renewing = new Map()
 const renewed = new Map()
 
-// refusedRefresh is each refresh token WorkBuddy turned away
-// (refreshRefused), by site and the token, with the error it gave and,
+// A refresh started for one authorization must never write or return its
+// answer after that authorization was signed out, signed in again, or
+// replaced by another account. Active requests verify the host's current
+// record before returning, while Magpie's auth.refresh path relies on the
+// host's conditional write under its outer renewal lock.
+class StaleRenewalError extends Error {
+  constructor(current) {
+    super("WorkBuddy authorization changed while it was renewing")
+    this.name = "StaleRenewalError"
+    this.current = current
+  }
+}
+
+function sameOwner(expected, current) {
+  if (!expected || !current || expected.type !== "oauth" || current.type !== "oauth") return false
+  for (const key of ["source", "uid", "enterpriseId", "domain"]) {
+    const a = String(expected[key] ?? "").trim()
+    const b = String(current[key] ?? "").trim()
+    if (a !== b && (key !== "domain" || (a && b))) return false
+  }
+  return true
+}
+
+function sameAuthorization(expected, current) {
+  return sameOwner(expected, current) && expected.access === current.access && expected.refresh === current.refresh
+}
+
+class RenewalDeferred extends Error {
+  constructor() { super("WorkBuddy renewal pending. Retry later.") }
+}
+
+// Recheck delayed sends, including reports flushed after the response stream ends.
+async function usable(site, a, getAuth) {
+  if (a.source === "key" || a.source === "desktop") return true
+  if (getAuth) {
+    let stored
+    try { stored = await getAuth() } catch { return false }
+    if (sameAuthorization(a, stored)) {
+      if (stored.expires && stored.expires <= Date.now()) return false
+    } else if (!sameAuthorization(a, unsavedFor(site, stored)?.next)) {
+      const recent = stored && renewed.get(credentialKey(site, stored.refresh))
+      if (!sameOwner(a, stored) || !sameAuthorization(a, recent?.next) || Date.now() - recent.at >= KEEP_RENEWED_MS) return false
+    }
+  }
+  return !!a.access && (!a.expires || a.expires > Date.now()) && !refusedSignIn(site, a)
+}
+
+// getAuth is the host's current account read. A changed account may be the
+// result of a re-login, account switch, or sign-out while refresh was waiting.
+// The old result is usable only when the store still has the old authorization
+// or has the exact authorization returned by this refresh.
+async function changedAuthorization(getAuth, before, after) {
+  if (typeof getAuth !== "function") return null
+  let current
+  try {
+    current = await getAuth()
+  } catch {
+    throw new StaleRenewalError()
+  }
+  if (!current || current.type !== "oauth") throw new StaleRenewalError(current)
+  if (sameAuthorization(before, current) || sameAuthorization(after, current)) return null
+  return current
+}
+
+// refusedRefresh is each authorization's refresh token WorkBuddy turned away
+// (refreshRefused), keyed by the hashed authorization identity and token, with the error it gave and,
 // once a request's 401 led to it (reissued) or the refusal itself said the
 // sign-in is gone (signInGone), the access token refused with it. A
 // revoked sign-in stays revoked: spent again, the refresh token is refused
@@ -616,12 +728,14 @@ const renewed = new Map()
 // that access token is answered as signed out unsent. A new sign-in has
 // other tokens, and isn't held by this.
 const refusedRefresh = new Map()
-const refusedKey = (site, refresh) => site.id + "\n" + refresh
-const refusedSaid = (e) => String(e?.said ?? e?.message ?? e).slice(0, 300)
+const credentialKey = (site, refresh) => site.id + "\n" + refresh
+const authorizationKey = (site, a) => site.id + "\n" + (invalidKey(a) || tokenDigest(a))
+const refusedKey = (site, a) => authorizationKey(site, a) + "\n" + a.refresh
+const refusedSaid = (e) => categoryText(e?.category || errorCategory(e?.status, e?.code, e?.said ?? e?.message))
 const refusedWhy = (e) => `it refused the refresh token too (${refusedSaid(e)})`
 function refusedOnce(site, a, e) {
   if (!a?.refresh) return
-  const k = refusedKey(site, a.refresh)
+  const k = refusedKey(site, a)
   const was = refusedRefresh.get(k)
   // when WorkBuddy first turned it away: a known refusal said again (renew's,
   // from this map or the state file) keeps the first one's time
@@ -672,7 +786,7 @@ function unsureWaiting(key) {
 
 // saidAgain is a refusal told to a renewal that asked nothing itself, with
 // what is known of it (of).
-const saidAgain = (e, of) => Object.assign(new WBError(e.message, e.code, e.status, e.said), { givenUp: e.givenUp }, of)
+const saidAgain = (e, of) => Object.assign(new WBError(e.message, e.code, e.status, e.said, e.category), { givenUp: e.givenUp }, of)
 
 // stampOf is ms as this computer's clock reads it, with its offset from
 // UTC: 2026-12-15 19:41:28 +08:00.
@@ -700,10 +814,13 @@ const unsentWhy = (why, at, givenUp) =>
 // undefined when not.
 function refusedSignIn(site, a) {
   if (!a?.refresh || !a.access || a.source === "desktop" || a.source === "key") return undefined
-  const r = refusedRefresh.get(refusedKey(site, a.refresh))
+  const r = refusedRefresh.get(refusedKey(site, a))
   if (r?.access === a.access) return unsentWhy(r.why, r.at, r.e?.givenUp)
   const kept = invalidAt(site, a)
-  if (kept) return unsentWhy(`it refused the refresh token too (${kept.reason || "WorkBuddy refused it"})`, kept.at)
+  if (kept) {
+    const safe = safeVendorError(site, 401, 12153, kept.reason)
+    return unsentWhy(`it refused the refresh token too (${safe.said})`, kept.at)
+  }
   return undefined
 }
 
@@ -798,53 +915,61 @@ function refreshable(a) {
 // said ({client, why}) is where the renewal is put in magpie's log, and
 // what it was made for (renewalSaid).
 function renew(site, a, save, client, said) {
-  const key = site.id + "\n" + a.refresh
-  const refused = refusedRefresh.get(key)
+  const key = credentialKey(site, a.refresh)
+  const stateKey = refusedKey(site, a)
+  const refused = refusedRefresh.get(refusedKey(site, a))
   if (refused) return Promise.reject(saidAgain(refused.e, { known: true, heldAt: refused.at, signIn: signInGone(refused.e) ? "expired" : undefined }))
   // a sign-in WorkBuddy said is gone before this process started: kept in
   // the state file, and not spent again
   const kept = invalidAt(site, a)
   if (kept) {
-    const why = kept.reason || "WorkBuddy refused this sign-in"
-    return Promise.reject(Object.assign(new WBError(`WorkBuddy: ${why}`, 12153, 401, why), { known: true, heldAt: kept.at, signIn: "expired" }))
+    const safe = safeVendorError(site, 401, 12153, kept.reason)
+    return Promise.reject(Object.assign(new WBError(`WorkBuddy: ${safe.said}`, 12153, 401, safe.said, safe.category), { known: true, heldAt: kept.at, signIn: "expired" }))
   }
   const done = renewed.get(key)
-  if (done && Date.now() - done.at < KEEP_RENEWED_MS) return Promise.resolve(merged(a, done.next))
+  if (done && Date.now() - done.at < KEEP_RENEWED_MS) return Promise.resolve(sharedRenewal(a, done.next))
   const r = renewing.get(key)
-  if (r) return r.then((next) => merged(a, next))
+  if (r) return r.then((next) => sharedRenewal(a, next))
   // refused a moment ago in words that don't say the sign-in is gone:
   // asked again after its wait
-  const waits = unsureWaiting(key)
+  const waits = unsureWaiting(stateKey)
   if (waits) return Promise.reject(saidAgain(waits.e, { held: true }))
   if (!client) return spend(site, a, save, key, said).then((next) => merged(a, next))
-  const failures = failed.get(key)?.n ?? 0
+  const failures = failed.get(stateKey)?.n ?? 0
   // the spend is shared (renewing) only once the lock is held: magpie's
   // own renewal, holding it, then never waits on one waiting for it
-  return inLock(client, site, async (stored) => {
+  return inLock(client, site, async (stored, locked) => {
+    if (locked && !stored) throw new StaleRenewalError()
     // stored holds a token this host spent itself when its save failed
     // (unsavedSignIns): a is newer then, and stored isn't taken
-    const spentHere = (r) => unsavedSignIns.has(site.id + "\n" + r) || renewed.has(site.id + "\n" + r)
-    if (stored?.type === "oauth" && stored.access && stored.refresh && stored.refresh !== a.refresh && !spentHere(stored.refresh)) {
+    if (locked && !sameAuthorization(a, stored) && !sameAuthorization(a, unsavedFor(site, stored)?.next)) {
+      if (!sameOwner(a, stored)) throw new RenewalDeferred()
       renewalSaid(site, said, `the ${site.name} sign-in saved since was taken, nothing was spent`, a)
-      return merged(a, stored)
+      return stored
     }
     const done = renewed.get(key)
-    if (done && Date.now() - done.at < KEEP_RENEWED_MS) return merged(a, done.next)
+    if (done && Date.now() - done.at < KEEP_RENEWED_MS) return sharedRenewal(a, done.next)
     // refused while this one waited for the lock: that is its answer too.
     // Six requests at once each spent the refused token again in turn.
-    const now = failed.get(key)
+    const now = failed.get(stateKey)
     if (now && now.n !== failures) throw saidAgain(now.e, { shared: true })
-    return merged(a, await spend(site, a, save, key, said))
+    return sharedRenewal(a, await spend(site, a, save, key, said))
   })
 }
 
-// failed is WorkBuddy's last refusal of each refresh token, by site and the
-// token, counted (n), so a renewal that waited for the lock while another
-// was refused is told so.
+function sharedRenewal(a, next) {
+  if (!sameOwner(a, next)) throw new RenewalDeferred()
+  return merged(a, next)
+}
+
+// failed is each authorization's last refusal of its refresh credential. The
+// in-flight request remains single-flight by credential, while refusal and
+// retry state stays isolated by uid/enterprise or token digest.
 const failed = new Map()
 
 // spend is renew's refresh of a, one at a time per refresh token.
 function spend(site, a, save, key, said) {
+  const stateKey = refusedKey(site, a)
   let r = renewing.get(key)
   if (!r) {
     r = (async () => {
@@ -859,21 +984,22 @@ function spend(site, a, save, key, said) {
         ...enterpriseHeaders(a),
       }, {}, undefined, a).catch((e) => {
         if (e instanceof WBError) {
-          noted(failed, key, { n: (failed.get(key)?.n ?? 0) + 1, e })
-          if (signInUnsure(e)) unsureRefused(key, e)
+          noted(failed, stateKey, { n: (failed.get(stateKey)?.n ?? 0) + 1, e })
+          if (signInUnsure(e)) unsureRefused(stateKey, e)
         }
         throw e
       })
-      unsure.delete(key)
+      unsure.delete(stateKey)
       if (!got?.accessToken) throw Object.assign(new Error("WorkBuddy gave no refreshed token"), { bare: true })
       const next = merge(a, got)
-      renewed.set(key, { next, at: Date.now() })
-      answered(site, a, "a renewal")
-      renewalSaid(site, said, `renewed the ${site.name} sign-in: ${next.access === a.access ? "the same" : "a new"} access token, ${next.refresh === a.refresh ? "the same" : "a new"} refresh token`, a)
       // saved only when WorkBuddy gave another token: a refresh that hands
       // back the same one changes nothing worth a save, and a save in a
       // models listing has magpie read every sign-in again (plugins#1670)
-      if (renewedTokens(a, next)) await save?.(next)
+      const saved = renewedTokens(a, next) ? await save?.(next) : undefined
+      if (saved?.stale) throw new StaleRenewalError(saved.current)
+      renewed.set(key, { next, at: Date.now() })
+      answered(site, a, "a renewal")
+      renewalSaid(site, said, `renewed the ${site.name} sign-in: ${next.access === a.access ? "the same" : "a new"} access token, ${next.refresh === a.refresh ? "the same" : "a new"} refresh token`, a)
       return next
     })().finally(() => renewing.delete(key))
     renewing.set(key, r)
@@ -962,25 +1088,44 @@ function renewalSaid(site, said, what, a, level = "info", near = "") {
 }
 
 // inLock runs fn(stored) holding magpie's renewal lock of the account
-// (client.auth.lock), stored being its sign-in as saved now. Without one
-// (OpenCode, a magpie before it, whose client answers a method it lacks
-// with a stub that never calls fn) fn runs as before, with nothing stored.
+// (client.auth.lock), stored being its sign-in as saved now. Only clients
+// without a lock method run directly. A stub that skips fn fails closed.
 // A lock that fails before fn runs (magpie couldn't take it, or couldn't
 // read the sign-in as saved now) is thrown on, and nothing is renewed: run
 // without it, fn spent the refresh token another host may have spent and
 // saved a moment before, and WorkBuddy revoked the sign-in (12153: five
 // accounts at once, plugins#2156). The renewal is a failed one then: the
-// access token goes on, and renewal is tried again later.
+// current access token can be used until expiry, and renewal is retried later.
 async function inLock(client, site, fn) {
   const lock = client?.auth?.lock
-  if (typeof lock !== "function") return fn(undefined)
+  if (typeof lock !== "function") return fn(undefined, false)
   let ran = false
   let out
-  await lock.call(client.auth, { path: { id: site.id } }, async (stored) => {
-    ran = true
-    out = await fn(stored)
-  })
-  return ran ? out : fn(undefined)
+  let callbackError
+  let callbackCount = 0
+  try {
+    await lock.call(client.auth, { path: { id: site.id } }, async (stored) => {
+      if (++callbackCount > 1) {
+        const error = new WBError(`${site.name}: renewal lock callback repeated`, "auth_lock_callback_repeated", 503, "renewal lock callback repeated", "lock_unavailable")
+        callbackError ??= error
+        throw error
+      }
+      ran = true
+      try {
+        out = await fn(stored, true)
+      } catch (error) {
+        callbackError = error
+        throw error
+      }
+    })
+  } catch (error) {
+    if (callbackError) throw callbackError
+    if (ran) throw new WBError(`${site.name}: renewal lock release failed`, "auth_lock_release_failed", 503, "renewal lock release failed", "lock_unavailable")
+    throw new WBError(`${site.name}: renewal lock unavailable`, "auth_lock_unavailable", 503, "renewal lock unavailable", "lock_unavailable")
+  }
+  if (callbackError) throw callbackError
+  if (!ran) throw new WBError(`${site.name}: renewal lock unavailable`, "auth_lock_unavailable", 503, "renewal lock unavailable", "lock_unavailable")
+  return out
 }
 
 // renewedTokens is whether next, what a refresh of a gave, holds another
@@ -1008,27 +1153,45 @@ const unsavedSignIns = new Map()
 // spent the refresh token it replaces, so one that never reaches the store
 // is refused at the next renewal and the account signed out (plugins#1909).
 // One that fails is said in magpie's log and kept by spent, the refresh
-// token it replaced. true when saved, false when not.
-async function saveRenewed(site, client, next, spent) {
+// token it replaced. The result distinguishes a stale authorization from a save failure so an old response cannot be returned after a re-login.
+async function saveRenewed(site, client, next, spent, expected, verify) {
   if (typeof client?.auth?.set !== "function") return undefined
-  let why
   for (let i = 0; i < 3; i++) {
     if (i) await sleep(100 * i)
     try {
+      if (verify) {
+        const current = await verify()
+        if (sameAuthorization(next, current)) return { saved: true }
+        if (!sameAuthorization(expected, current) && !sameAuthorization(expected, unsavedFor(site, current)?.next)) return { stale: true, current }
+      }
       await client.auth.set({ path: { id: site.id }, body: next })
-      return true
-    } catch (e) {
-      why = e
-    }
+      // Model listings only receive a snapshot. Keep the rotation until
+      // their next, separate lock acquisition confirms the write.
+      if (typeof verify !== "function") {
+        if (typeof client.auth.lock === "function") break
+        return { saved: true }
+      }
+      let current
+      try {
+        current = await verify()
+      } catch {
+        break
+      }
+      if (sameAuthorization(next, current)) return { saved: true }
+      if (!sameAuthorization(expected, current) && !sameAuthorization(expected, unsavedFor(site, current)?.next)) return { saved: false, stale: true, current }
+      break
+    } catch {}
   }
-  try {
-    await client.app?.log?.({ body: { service: site.id, level: "error", message: `saving the renewed ${site.name} sign-in: ${why?.message ?? why}; tried again at its next use` } })
-  } catch {}
+  if (verify) {
+    try {
+      await client.app?.log?.({ body: { service: site.id, level: "error", message: `saving the renewed ${site.name} sign-in failed; tried again at its next use` } })
+    } catch {}
+  }
   if (spent) {
     unsavedSignIns.set(site.id + "\n" + spent, next)
     if (unsavedSignIns.size > 32) unsavedSignIns.delete(unsavedSignIns.keys().next().value)
   }
-  return false
+  return { saved: false }
 }
 
 // unsavedFor is the newest renewal not saved made from a, the stored
@@ -1039,7 +1202,7 @@ function unsavedFor(site, a) {
   for (let r = a?.refresh, i = 0; r && i < 16; i++) {
     const k = site.id + "\n" + r
     const got = unsavedSignIns.get(k)
-    if (!got) break
+    if (!got || !sameOwner(a, got)) break
     keys.push(k)
     next = got
     r = got.refresh
@@ -1081,8 +1244,20 @@ async function fresh(site, client, a, getAuth) {
   // still holding the token it spent
   const unsaved = client && a?.source !== "desktop" ? unsavedFor(site, a) : undefined
   if (unsaved) {
+    const stored = a
     a = merged(a, unsaved.next)
-    if (await saveRenewed(site, client, a)) for (const k of unsaved.keys) unsavedSignIns.delete(k)
+    const saved = await inLock(client, site, (held, locked) => {
+      if (locked && !sameAuthorization(stored, held)) return { stale: true, current: held }
+      return saveRenewed(site, client, a, undefined, stored, getAuth)
+    }).catch(async () => {
+      if (!await usable(site, a, getAuth)) throw new RenewalDeferred()
+      return { saved: false }
+    })
+    if (saved?.stale) {
+      if (sameOwner(stored, saved.current)) return await fresh(site, client, saved.current, getAuth)
+      throw new StaleRenewalError()
+    }
+    if (saved?.saved) for (const k of unsaved.keys) unsavedSignIns.delete(k)
   }
   const early = !stale(a)
   const key = aheadKey(site, a)
@@ -1093,21 +1268,25 @@ async function fresh(site, client, a, getAuth) {
   const known = refusedSignIn(site, a)
   if (known) {
     const saved = await savedElsewhere(getAuth, [a.access], true)
-    if (saved) return await fresh(site, client, saved, getAuth)
+    if (sameOwner(a, saved)) return await fresh(site, client, saved, getAuth)
     throw Object.assign(new Error(`WorkBuddy token refresh: ${known}`), { signIn: "expired", known: true, why: known })
   }
   if (early && !ahead(a)) return a
   // (nor while one refused waits, or once it was given up: the access token
   // still works)
-  if (early && (aheadWaiting(key) || unsureWaiting(key) || refusedRefresh.get(key)?.e.givenUp)) return a
+  if (early && (aheadWaiting(key) || unsureWaiting(refusedKey(site, a)) || refusedRefresh.get(refusedKey(site, a))?.e.givenUp)) return a
   if (early && aged(a) && !agedTurn(site, key)) return a
   if (!refreshable(a)) {
+    if (a.expires && a.expires <= Date.now()) throw new RenewalDeferred()
     if (a.access) return a
     throw new Error("this WorkBuddy account is signed out; sign in again")
   }
   try {
     const why = !early ? "near its end" : aged(a) ? "a day old" : "ahead of its end"
-    const next = await renew(site, a, (next) => saveRenewed(site, client, next, a.refresh), client, { client, why })
+    const next = await renew(site, a, (next) => saveRenewed(site, client, next, a.refresh, a, getAuth), client, { client, why })
+    const changed = await changedAuthorization(getAuth, a, next)
+    if (changed && !sameOwner(a, changed)) throw new RenewalDeferred()
+    if (changed) return await fresh(site, client, changed, getAuth)
     // an ahead renewal that gave the same access token back renewed
     // nothing: it is held as a failed one is, so the next use (a listing
     // of models, a request) doesn't ask WorkBuddy again at once
@@ -1116,12 +1295,19 @@ async function fresh(site, client, a, getAuth) {
     return next
   } catch (e) {
     if (e instanceof TuringTokenUnavailableError) throw e
+    if (e instanceof RenewalDeferred) throw e
+    if (e instanceof StaleRenewalError) {
+      const current = e.current
+      if (sameOwner(a, current)) return await fresh(site, client, current, getAuth)
+      throw e
+    }
     if (signInGone(e) && a.source !== "desktop") {
       // WorkBuddy's word that the sign-in can't come back. Without a lock
       // another process may have spent the same refresh token and be
       // saving what it got (plugins#1909): read the store again before
       // marking it gone, and go on with the renewal it saved.
       const saved = await savedElsewhere(getAuth, [a.access], true)
+      if (saved && !sameOwner(a, saved)) throw new RenewalDeferred()
       if (saved) return await fresh(site, client, saved, getAuth)
       // it is marked (refusedOnce), so no wait asks the dead token again and
       // its next request is answered signed out unsent. A desktop sign-in is
@@ -1129,7 +1315,7 @@ async function fresh(site, client, a, getAuth) {
       refusedOnce(site, a, e)
       // a refusal known before (renew spent nothing) is no new word from
       // WorkBuddy: neither app.log nor the answer says it as one
-      if (e?.known || e?.shared) throw Object.assign(new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`), { signIn: "expired", known: true, why: unsentWhy(refusedWhy(e), refusedRefresh.get(refusedKey(site, a.refresh))?.at) })
+      if (e?.known || e?.shared) throw Object.assign(new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`), { signIn: "expired", known: true, why: unsentWhy(refusedWhy(e), refusedRefresh.get(refusedKey(site, a))?.at) })
       await goneSaid(site, client, e, early, a)
       throw Object.assign(new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`), { signIn: "expired", known: true, why: refusedWhy(e) })
     }
@@ -1138,6 +1324,7 @@ async function fresh(site, client, a, getAuth) {
     if (early && !told) aheadFailed(key)
     if (a.access) {
       if (!told) await keptSaid(site, client, e, early, a)
+      if (!await usable(site, a, getAuth)) throw new RenewalDeferred()
       return a
     }
     if (e?.bare) throw e
@@ -1191,7 +1378,7 @@ async function refreshed(site, auth, client) {
   // kept renewal's tokens are live.
   const unsaved = unsavedFor(site, auth)
   let next = unsaved && merged(auth, unsaved.next)
-  if (unsaved) for (const k of unsaved.keys) unsavedSignIns.delete(k)
+  // Returning fields does not confirm that the host persisted them.
   // WorkBuddy said this sign-in is gone: magpie is told so (signIn), rather
   // than trying the dead refresh token
   const known = refusedSignIn(site, next ?? auth)
@@ -1203,8 +1390,9 @@ async function refreshed(site, auth, client) {
       next = await renew(site, a, undefined, undefined, { client, why: "magpie's own renewal near its end" })
     } catch (e) {
       if (e instanceof TuringTokenUnavailableError) throw e
+      if (e instanceof StaleRenewalError) return undefined
       if (refreshRefused(e)) refusedOnce(site, a, e)
-      if (signInGone(e) && e?.known) throw Object.assign(new Error(`WorkBuddy token refresh: ${unsentWhy(refusedWhy(e), refusedRefresh.get(refusedKey(site, a.refresh))?.at ?? e.heldAt)}`), { signIn: "expired" })
+      if (signInGone(e) && e?.known) throw Object.assign(new Error(`WorkBuddy token refresh: ${unsentWhy(refusedWhy(e), refusedRefresh.get(refusedKey(site, a))?.at ?? e.heldAt)}`), { signIn: "expired" })
       if (signInGone(e)) throw Object.assign(new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`), { signIn: "expired" })
       if (e?.bare) throw e
       throw new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`)
@@ -3181,9 +3369,10 @@ function reportEvents(site, a, t, f, start, end) {
 
 // sendReports posts each body to /v2/report in turn, with the headers the
 // client sends there; failures are dropped.
-async function sendReports(site, a, bodies) {
+async function sendReports(site, a, bodies, getAuth) {
   for (const body of bodies) {
     try {
+      if (!await usable(site, a, getAuth)) return
       const res = await fetch(endpointOf(site, a) + "/v2/report", {
         method: "POST",
         headers: {
@@ -3206,7 +3395,7 @@ const TAIL = 16384
 // reporting is res with the step's reports sent once its body has been
 // read to the end. A reply cut off before its end, or not read, sends
 // none: the client reports a send it saw answered.
-function reporting(site, a, t, res) {
+function reporting(site, a, t, res, getAuth) {
   if (!res.body || !res.ok || a.source === "key") return res
   const start = Date.now()
   const dec = new TextDecoder()
@@ -3219,7 +3408,7 @@ function reporting(site, a, t, res) {
       },
       flush() {
         tail = (tail + dec.decode()).slice(-TAIL)
-        sendReports(site, a, reportEvents(site, a, t, replyFacts(tail), start, Date.now()))
+        sendReports(site, a, reportEvents(site, a, t, replyFacts(tail), start, Date.now()), getAuth)
       },
     }),
   )
@@ -4699,7 +4888,11 @@ const desktopHeld = new Map()
 // current is the sign-in a stored auth names, fresh: WorkBuddy desktop's,
 // read where it keeps it, or one kept here.
 async function current(site, client, auth, getAuth) {
-  if (auth?.source !== "desktop") return fresh(site, client, auth, getAuth)
+  if (auth?.source !== "desktop") {
+    const a = await fresh(site, client, auth, getAuth)
+    if (!sameOwner(auth, a) || !await usable(site, a, getAuth)) throw new RenewalDeferred()
+    return a
+  }
   const d = readDesktop(site)
   if (!d) throw new Error(notDesktop(site))
   const k = site.id + "|" + d.uid
@@ -4922,26 +5115,34 @@ async function reissued(site, client, getAuth, a, began, asked) {
   // for (SETTLE_MS) before the sign-in is taken as gone (plugins#1909)
   const newer = (settle = false) => savedElsewhere(getAuth, [began, a.access], settle)
   const saved = await newer()
-  if (saved) return { a: saved }
+  const retry = async candidate => sameOwner(a, candidate) && await usable(site, candidate, getAuth)
+    ? { a: candidate } : { why: "authorization changed or renewal pending", kind: "unknown" }
+  if (saved) return retry(saved)
   if (!refreshable(a)) return { why: a.refresh ? "its refresh token has ended" : "there is no refresh token to renew it with", kind: "nothing to renew with" }
   // its last renewal's token was refused a moment ago, or too many were
   const held = anewHeld(site, a)
   if (held) return anewSaid(held)
   const said = { client, why: `${asked} was refused (401)` }
   try {
-    const next = await renew(site, a, (n) => saveRenewed(site, client, n, a.refresh), client, said)
-    return next.access !== a.access ? { a: next } : { why: "renewing it gave the same token", kind: "unknown" }
+    const next = await renew(site, a, (n) => saveRenewed(site, client, n, a.refresh, a, getAuth), client, said)
+    const changed = await changedAuthorization(getAuth, a, next)
+    if (changed) return retry(changed)
+    return next.access !== a.access ? retry(next) : { why: "renewing it gave the same token", kind: "unknown" }
   } catch (e) {
     if (e instanceof TuringTokenUnavailableError) throw e
+    if (e instanceof StaleRenewalError) {
+      const current = e.current ?? await newer(true)
+      return retry(current)
+    }
     if (refreshRefused(e)) {
       // spent by someone else, who saved what it gave, or is saving it;
       // one refused before has been waited for already
       const saved = await newer(!e.known)
-      if (saved) return { a: saved }
+      if (saved) return retry(saved)
       // confirmed not saved by another process: record the refusal now
       const why = `it refused the refresh token too (${e.said ?? e.message})`
       refusedOnce(site, a, e)
-      const k = refusedKey(site, a.refresh)
+      const k = refusedKey(site, a)
       if (refusedRefresh.has(k)) refusedRefresh.set(k, { ...refusedRefresh.get(k), access: a.access, why })
       // the chat went and was refused now, but the refresh token's refusal
       // is the one known before: said with its time, not as a new one
@@ -5004,10 +5205,18 @@ function signedOut(site, a, why, expired, note) {
   })
 }
 
-// meter asks the billing API as magpie's built-in did, its errors said
-// the same: WorkBuddy's message, else its code, else the HTTP status.
+function deferredResponse() {
+  return kept(Response.json({ error: { message: "WorkBuddy renewal pending. Retry later.", code: "renewal_pending" } }, { status: 503 }))
+}
+
 async function meter(site, a, path, body = {}) {
-  const res = await meterAsked(site, a, path, body)
+  let res
+  try {
+    res = await meterAsked(site, a, path, body)
+  } catch (error) {
+    if (error instanceof TuringTokenUnavailableError || error?.name === "AbortError" || error?.name === "TimeoutError") throw error
+    throw safeNetworkError(site)
+  }
   const raw = await res.text()
   let env = {}
   let parsed = true
@@ -5017,8 +5226,7 @@ async function meter(site, a, path, body = {}) {
     parsed = false
   }
   if (res.ok && !parsed) {
-    const unreadable = raw.trim().slice(0, 120) || "(empty)"
-    throw Object.assign(new Error(`unreadable reply ${unreadable}`), { status: res.status, code: 0, unreadable: true })
+    throw Object.assign(new Error(`${site.name}: upstream service error (unreadable response)`), { status: res.status, code: 0, unreadable: true, category: "upstream_error" })
   }
   const code = Number.parseInt(env.code, 10) || 0
   // the status, the code and whether the token itself was refused go with
@@ -5027,29 +5235,13 @@ async function meter(site, a, path, body = {}) {
   if (!res.ok) said.invalidToken = invalidToken(res)
   const err = (message) => Object.assign(new Error(message), said)
   if (!res.ok) {
-    // what the reply says when it has no msg: another message field of its
-    // JSON, else the first ~200 characters of a body that isn't JSON (an
-    // HTML page's tags dropped, whitespace collapsed), so a failed check-in's
-    // card and magpie's log say more than the status (plugins#2342). An
-    // empty body, or JSON with no message field, reads as before. A
-    // token-like run in the reply is masked.
-    const field = (v) => (typeof v === "string" && v.trim() ? v : "")
-    let more = field(env.message) || field(env.error?.message) || (parsed ? "" : raw.trim().slice(0, 16384))
-    more = (/^\s*</.test(more) ? more.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ") : more)
-      .replace(/\s+/g, " ")
-      .trim()
-    if (more) {
-      if (a?.access && String(a.access).length >= 8) more = more.split(String(a.access)).join("…")
-      more = more
-        .replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, "…")
-        .replace(/\b(bearer)\s+[^\s"',;]+/gi, "$1 …")
-      if (more.length > 200) more = more.slice(0, 200).trimEnd() + "…"
-    }
-    if (code) throw err(env.msg || (more ? `error ${code}: ${more}` : `error ${code}`))
-    if (env.msg) throw err(env.msg)
-    throw err(more || statusText(res.status))
+    const safe = safeVendorError(site, res.status, code, env.msg || env.message || env.error?.message || raw)
+    throw Object.assign(err(safe.message), { category: safe.category })
   }
-  if (code) throw err(env.msg || `error ${code}`)
+  if (code) {
+    const safe = safeVendorError(site, res.status, code, env.msg || env.message || env.error?.message || "")
+    throw Object.assign(err(safe.message), { category: safe.category })
+  }
   return env.data ?? null
 }
 
@@ -8232,6 +8424,11 @@ function makePlugin(site) {
         let ms
         try {
           const a = await current(site, client, auth)
+          if (auth.source !== "desktop" && !sameAuthorization(auth, a) && typeof client?.auth?.lock === "function") {
+            const stored = await inLock(client, site, held => held)
+            if (!sameAuthorization(a, stored)) throw new RenewalDeferred()
+            for (const key of unsavedFor(site, auth)?.keys ?? []) unsavedSignIns.delete(key)
+          }
           ms = await listed(a, true)
         } catch (e) {
           // with the switch on, a list without prices would offer models
@@ -8370,6 +8567,10 @@ function makePlugin(site) {
             try {
               a = keyed ?? (await current(site, client, stored, getAuth))
             } catch (e) {
+              if (e instanceof RenewalDeferred) return deferredResponse()
+              if (e instanceof StaleRenewalError) {
+                return signedOut(site, stored, "the account changed while it was refreshing", false)
+              }
               if (e?.signIn !== "expired") throw e
               return signedOut(site, stored, e?.why ?? (e?.said ? `it refused the refresh token too (${e.said})` : (e?.message ?? String(e))), stored?.source !== "desktop")
             }
@@ -8404,6 +8605,7 @@ function makePlugin(site) {
             // Native Messages can send bytes verbatim. Read the model from
             // them for validation without replacing the outbound body.
             const model = (chat ?? chatOf(bodyString(body)))?.model
+            if (!await usable(site, a, getAuth)) return deferredResponse()
             if (freeOnly()) {
               let list
               try {
@@ -8455,6 +8657,7 @@ function makePlugin(site) {
               const endpoint = moved(site, a, String(req ? req.url : input))
               const requestHeaders = new Headers(headers)
               await attachPersonalTuringToken(site, requestHeaders, a, init?.signal, endpoint)
+              if (!await usable(site, a, getAuth)) return deferredResponse()
               return fetch(endpoint, { ...init, method: init?.method ?? req?.method, headers: requestHeaders, body: z ?? b }).then(
                 (res) => emptyRefusal(site, a, res, init?.signal),
                 (e) => unanswered(site, a, z ?? b, e, init?.signal),
@@ -8651,7 +8854,7 @@ function makePlugin(site) {
             // the ids are the ones the chat went with, after any renewal
             const conv = headers.get("X-Conversation-ID") ?? ""
             const t = step && conv ? { ...step, conv, turn: headers.get("X-Conversation-Request-ID") ?? "", message: headers.get("X-Conversation-Message-ID") ?? "" } : null
-            return kept(t ? reporting(site, a, t, told) : told, res.ok ? accepted(site, a, "a chat") : renewed ? "renewed" : "kept")
+            return kept(t ? reporting(site, a, t, told, getAuth) : told, res.ok ? accepted(site, a, "a chat") : renewed ? "renewed" : "kept")
           }),
         }
       },

@@ -45,7 +45,7 @@
 
 ## WorkBuddy CN New Year Free Models in Magpie
 
-Tencent WorkBuddy CN offers 0-credit inference on **DeepSeek-V4.1-Flash**, **GLM-5.3-Flash** and **Hy4.1-Flash** during the windows below. With the [platform setup](#install) for macOS, Windows x64 (experimental), Linux, WSL2 or Docker, `magpie-workbuddy-turing` (`v0.2.92-turing.6+`) prevents missing-token `401` / `12153` sign-outs with an official SDK-issued `X-Device-Token` (minted locally or read from a mounted file, with `503 turing_token_unavailable` if unavailable) and by default restores the requested model ID for known `-free` / `-paid` billing pairs (`503 model_swapped` for cross-model replies caught before relay).
+Tencent WorkBuddy CN offers 0-credit inference on **DeepSeek-V4.1-Flash**, **GLM-5.3-Flash** and **Hy4.1-Flash** during the windows below. With the [platform setup](#install) for macOS, Windows x64 (experimental), Linux, WSL2 or Docker, `magpie-workbuddy-turing` (`v0.2.92-turing.6+`) can reduce failures caused by a missing local device token by attaching an official SDK-issued `X-Device-Token` (minted locally or read from a mounted file, with `503 turing_token_unavailable` if unavailable). This does not guarantee that WorkBuddy accepts the token, keeps the sign-in alive, or avoids `401` / `12153`. It also restores the requested model ID for known `-free` / `-paid` billing pairs by default (`503 model_swapped` for cross-model replies caught before relay).
 
 Catalog rates and upstream response IDs come from the December 31, 2026 WorkBuddy CN `/v3/config` snapshot and chat responses. Hy4.1-Flash was already on promotion at the time.
 
@@ -63,21 +63,52 @@ Catalog rates and upstream response IDs come from the December 31, 2026 WorkBudd
 
 ## Dec 25 Tencent Turing Shield Analysis
 
-Starting **December 25, 2026**, domestic WorkBuddy (`workbuddy`) accounts routed through Magpie began failing with a characteristic pattern: daily check-in still succeeded, but chat requests returned gateway `401` errors followed by batch `12153: refresh token revoked` sign-outs. Inspecting the official `5.13.2` desktop package alongside gateway logs showed what changed:
+Starting **December 25, 2026**, public reports described a pattern in which daily check-in still succeeded while chat requests returned `401` and later `12153: refresh token revoked`. This section records the request-shape comparison and public reproductions available to this repository. It does not establish why WorkBuddy revoked a sign-in and does not promise that sign-ins will stay alive.
 
 1. **Gateway enforcement of Tencent Turing Shield (`X-Device-Token`):**
-   Domestic `WorkBuddy` (`5.13.x`, now targeting `www.workbuddy.cn`) ships a native addon at `native/turing-sdk/build/Release/turing_sdk.node` (`TuringShield`, marked `"variant": "domestic"` in `turing-sdk-variant.json`). On outbound `chat`, `billing`, `/v3/config`, and `speech` calls, the client attaches a ~1,130–1,220-character `v3:...` token (valid for ~5 minutes) in `X-Device-Token` and omits synthetic machine headers. Stock `@magpie-community/opencode-workbuddy-auth` is pure JS: it sends no `X-Device-Token` and shares a single `machineOf()` `X-Machine-ID` across accounts, triggering `401` rejections and session revocations after the Dec 25 tightening.
+   Domestic `WorkBuddy` (`5.13.x`, now targeting `www.workbuddy.cn`) ships a native addon at `native/turing-sdk/build/Release/turing_sdk.node` (`TuringShield`, marked `"variant": "domestic"` in `turing-sdk-variant.json`). On outbound `chat`, `billing`, `/v3/config`, and `speech` calls, the client attaches a ~1,130–1,220-character `v3:...` token (valid for ~5 minutes) in `X-Device-Token` and omits synthetic machine headers. Stock `@magpie-community/opencode-workbuddy-auth` is pure JS: it sends no `X-Device-Token` and shares a single `machineOf()` `X-Machine-ID` across accounts. After the Dec 25 tightening, requests in this shape may receive `401`; WorkBuddy decides whether a session is revoked, and this comparison alone cannot establish the revocation cause.
 2. **Why macOS and Linux both needed dedicated runtime bridges:**
    - **macOS (`arm64` / `x86_64`):** Calling `fetchDeviceToken()` outside Electron in plain Node.js or Bun hangs for 15 seconds because macOS `TuringShield` dispatches `NSURLSession` / GCD completion callbacks onto `CFRunLoopGetMain()`, which `libuv` (`kqueue`) does not pump. This plugin compiles a small `CFRunLoopRunInMode` helper (`shim/cfpump.c`) locally with `clang` and mints tokens in ~300–500 ms.
    - **Linux (`x86_64` standalone / Docker / WSL2):** Tencent only ships `darwin` and `win32-x64` `TuringShield` binaries (`process.platform === 'darwin' || process.platform === 'win32'`), with no native Linux ELF `.node`. On **WSL2**, this plugin automatically reuses your Windows host's `WorkBuddy` and `node.exe` across `/mnt/c`. On **headless standalone Linux `x86_64`**, `scripts/setup-shim.sh` queries Tencent's official update feed, verifies SHA-256, extracts only the ~2 MB `native/turing-sdk` directory (discarding the installer immediately), pairs it with SHA-256-verified official `node.exe` (`v22.21.1`) under headless `wine64`, and mints genuine `v3:...` device tokens (verified end-to-end on Ubuntu 24.04 `x86_64`).
-3. **Two compounding `12153` triggers alongside the missing header:**
-   - **Single-use refresh-token collisions across clients:** WorkBuddy refresh tokens are single-use. Keeping the same domestic account signed into Magpie **and** official `WorkBuddy.app`, DeepSeek Harness (DSH), or an auxiliary check-in plugin sharing `plugin-auth.json` (such as `WorkBuddy Plus` sending old `WorkBuddy/5.9.3` headers) causes concurrent token refreshes and immediate `12153` revocation.
-   - **Aggressive billing sweeps & single-account RPM spikes:** Polling `/billing/meter` across all accounts every 3 minutes from one IP or pushing >20 RPM onto a single account triggers rate limiting; rapid batch re-logins during a cooldown can escalate `401` drops into `11140` credit freezes.
+3. **Separate refresh concurrency, rate limits and host failures from the device-token path:**
+   - **Concurrent refresh is a client-side race risk, not a confirmed vendor revocation cause:** refresh tokens are normally treated as single-use. If Magpie, the official desktop app, DeepSeek Harness (DSH), or an older check-in plugin renews the same account at the same time, competing requests may occur. When the response contains explicit `12153` revocation text, stop repeated refreshes for that account and re-authorize it. Do not infer that every server-side revocation was caused by concurrency.
+   - **Keep `429` / `11140` separate from sign-in revocation:** aggressive usage polling, high per-account request rates, or batch re-logins during cooldowns can produce rate limiting or account restrictions. Slow down and wait. Do not use repeated re-login attempts as a probe, and do not classify `429` as `12153`.
+   - **Record network, device and host responsibility separately:** timeouts, TLS/proxy errors, `ECONNRESET`, and Docker/WSL2/Wine runtime failures do not by themselves prove a revoked account. `turing_token_unavailable` points more toward local SDK, mounted-file, permission or host-runtime readiness. Token length and a passing local `test:live` do not prove that WorkBuddy will accept the token.
 
-The device-token hook also covers fresh OAuth sign-in and refresh at the domestic gateway. These requests need the device token before the first chat or billing call after the December 25 change.
+The domestic gateway may require a device token on protected OAuth sign-in and refresh requests. When the plugin cannot obtain one locally, it stops the eligible request by default, while WorkBuddy remains the authority for token validity and OAuth session state.
+
+The public reports, code comparisons and local records available here do not establish why Tencent revoked a sign-in. Preserve an unverified status when results differ across platforms, exits or deployments.
+
+
+## 401/12153 handling and recovery verification<a id="401-12153-handling-and-recovery" name="401-12153-handling-and-recovery"></a>
+
+Missing device tokens, expired sign-ins, rate limits and host-network failures can look similar. This plugin can report local state only. It cannot determine why WorkBuddy revoked a sign-in and it does not provide a Tencent support guarantee.
+
+- **Refresh failures.** HTTP `429`, `5xx` and network errors are temporary. For other refresh errors, `invalid_grant` alone indicates an expired sign-in. The word `revoked` (as in `refresh token revoked`) requires either code `12153` or HTTP `401`. Code `12153` alone does not establish revocation.
+- **Recovery.** Once the sign-in has expired, stop repeated refreshes and rotation for that account. Close other clients, re-authorize only that account in the official WorkBuddy app or sign-in page, make one low-rate request, then run `npm run test:live` to verify local token reading. `test:live` cannot prove server acceptance.
+- **Busy renewal lock.** The plugin keeps the sign-in and can still use a valid access token for the same account. If the token has expired, chat returns `503 renewal_pending` locally. Retry later.
+- **Plain `401`.** Without explicit revocation text, use one bounded refresh attempt and backoff. Do not mark an account revoked from the HTTP status alone, and do not classify a local network failure as sign-in loss.
+- **`429` / `11140`.** Keep these as separate rate-limit or account-restriction classes. Stop adding load and batch re-logins, wait for cooldown and reduce request frequency. Do not use repeated sign-ins as a probe.
+- **Network and host responsibility.** Check egress, processes, mounts and permissions for timeouts, TLS/proxy errors, `ECONNRESET`, Docker/WSL2/Wine failures. For `turing_token_unavailable`, first check whether the SDK, shim directory and token file are ready in the host environment.
+- **Contact official support after recovery fails.** If the official single-account re-authorization still produces explicit revocation text in the official app or sign-in page, use the official WorkBuddy app or website support entry. Do not send access tokens, refresh tokens, device tokens, cookies, phone numbers, email addresses, IPs or complete logs.
+
+Use this redacted troubleshooting template. Record categories and times only, never credential values.
+
+```text
+Time with timezone:
+WorkBuddy / plugin / Magpie versions:
+CN or international edition:
+Platform and deployment: macOS / Windows / Linux / WSL2 / Docker
+Account scope: one account; one active client only: yes / no
+Timeline: official sign-in complete -> first success -> first error
+Error class: HTTP status, code and whether invalid_grant/revoked appears
+Network and host: direct/proxy/TUN; container or Wine/WSL2; SDK/mount check category
+Recovery tried: stopped repeated refresh, official single-account re-authorization, low-rate request
+Result: recovered / still failing / official support needed
+```
 
 <details>
-<summary><strong>3 workarounds we tested that do not work</strong></summary>
+<summary><strong>Recorded troubleshooting results (not a general guarantee)</strong></summary>
 
 - **Creating `ck_` / `pt_` API keys on free personal accounts:** `www.workbuddy.cn/profile/keys` is restricted to paid and enterprise plans.
 - **Keeping official `WorkBuddy.app` open on the same account to "keep it alive":** Accelerates single-use refresh-token collisions and signs both clients out faster.
@@ -93,9 +124,9 @@ The device-token hook also covers fresh OAuth sign-in and refresh at the domesti
       <img src=".github/assets/showcase-magpie-ui.png" alt="Magpie plugin status and 19-hour macOS high-load verification across 4 CN accounts" width="100%" />
     </td>
     <td width="42%">
-      <h3>Verified on macOS arm64 &amp; Ubuntu 24.04 x86_64</h3>
+      <h3>Observed on macOS arm64 &amp; Ubuntu 24.04 x86_64</h3>
       <p>Zero proprietary binaries are stored in this repository: macOS copies the locally installed domestic SDK to the shim directory; standalone Linux <code>x86_64</code> fetches and SHA-256-verifies the official SDK directly from Tencent on your own machine.</p>
-      <p><strong>19-hour continuous DSH run via Magpie (4 CN accounts):</strong> <strong>1.02B tokens</strong> (98.5% KV Cache hit), <strong>3,314 / 3,334 <code>HTTP 200</code></strong> (99.4%), <strong>0</strong> <code>401</code> / <code>12153</code> sign-in drops, automatic rollover from 500 base credits into Extra credits, and overnight auto check-in (+100 credits/account) confirmed.</p>
+      <p><strong>Historical observation: 19-hour continuous DSH run via Magpie (4 CN accounts):</strong> <strong>1.02B tokens</strong> (98.5% KV Cache hit), <strong>3,314 / 3,334 <code>HTTP 200</code></strong> (99.4%), with <strong>0</strong> <code>401</code> / <code>12153</code> sign-in drops in that run. This describes that account, platform and time window only. It is not a guarantee for future runs or other deployments.</p>
     </td>
   </tr>
 </table>
