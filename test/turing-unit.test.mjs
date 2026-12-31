@@ -144,6 +144,37 @@ test("WORKBUDDY_DEVICE_TOKEN_FILE supports bare v3 token and JSON envelope", asy
   }
 })
 
+test("file-mode status reports the file's modification time with paths and tokens redacted", async t => {
+  const root = mkdtempSync(join(tmpdir(), "wb-token-status-"))
+  t.after(() => {
+    _test.resetCache()
+    rmSync(root, { recursive: true, force: true })
+  })
+  const token = "v3:" + "A".repeat(1120)
+  const file = join(root, "token")
+  const fileMtime = new Date("2020-01-02T03:04:05Z")
+  writeFileSync(file, token)
+  utimesSync(file, fileMtime, fileMtime)
+  setTestEnv(t, {
+    WORKBUDDY_DEVICE_TOKEN_FILE: file,
+    MAGPIE_WORKBUDDY_DEVICE_TOKEN: "1",
+  })
+  _test.resetCache()
+
+  assert.equal(await getTuringToken() === token, true)
+  const status = getTuringStatus()
+  assert.equal(status.mode, "file")
+  assert.equal(status.sdkDir === null, true, "file-mode status must redact sdkDir")
+  assert.equal(status.fileMtimeMs, statSync(file).mtimeMs)
+  const serialized = JSON.stringify(status)
+  assert.equal(serialized.includes(file) || serialized.includes(JSON.stringify(file).slice(1, -1)), false)
+  assert.equal(serialized.includes(token), false)
+
+  const { onDiskError, readyOnDisk } = getTuringStatus({ checkOnDisk: true })
+  assert.equal(onDiskError, null)
+  assert.equal(readyOnDisk, true)
+})
+
 test("file-mode self-test reports the token file's modification time without exposing credentials", (t) => {
   const root = mkdtempSync(join(tmpdir(), "wb-token-mtime-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -160,11 +191,12 @@ test("file-mode self-test reports the token file's modification time without exp
   })
   assert.equal(result.status, 0)
   const output = JSON.parse(result.stdout)
+  assert.deepEqual(Object.keys(output).sort(), ["ok", "platform", "mode", "tokenLen", "coldMs", "warmMs", "fileMtimeMs"].sort())
   assert.equal(output.ok, true)
   assert.equal(output.mode, "file")
   assert.equal(output.fileMtimeMs, fileMtime.getTime())
-  assert.equal(result.stdout.includes(fakeToken), false)
-  assert.equal(result.stdout.includes(tokenFile), false)
+  assert.equal(Object.values(output).some(value => typeof value === "string" && /[\\/]|v3:/.test(value)), false,
+    "self-test output must contain no paths or token prefixes")
 })
 
 test("turing-worker.cjs writes JSON payload to TURING_OUT_FILE without stdout pipes", () => {
@@ -292,7 +324,9 @@ test("Wine runner fails closed with a redacted error when the temp parent is mis
   })
   const outbound = t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected outbound fetch") })
   const route = "/v2/plugin/auth/state"
-  assert.equal(getTuringStatus().mode, "wine")
+  const status = getTuringStatus()
+  assert.equal(status.mode, "wine")
+  assert.equal(status.sdkDir, sdkDirLinux)
   const stop = new Error("cancel before acquisition")
   await assert.rejects(call(SITES.workbuddy, "POST", route, {}, {}, AbortSignal.abort(stop)), stop)
   assert.equal(getTuringStatus().lastError, null)
@@ -358,7 +392,10 @@ test("explicit WORKBUDDY_TURING_SDK_DIR with a native addon resolves", () => {
     writeFileSync(join(root, "index.js"), "module.exports = {}")
     process.env.WORKBUDDY_TURING_SDK_DIR = root
     assert.equal(realpath(_test.resolveSdkDir()), realpath(root))
-    assert.equal(getTuringStatus({ checkOnDisk: true }).readyOnDisk, true)
+    const status = getTuringStatus({ checkOnDisk: true })
+    assert.equal(status.mode, "native")
+    assert.equal(realpath(status.sdkDir), realpath(root))
+    assert.equal(status.readyOnDisk, true)
   } finally {
     if (prevFile !== undefined) process.env.WORKBUDDY_DEVICE_TOKEN_FILE = prevFile
     if (prev === undefined) delete process.env.WORKBUDDY_TURING_SDK_DIR

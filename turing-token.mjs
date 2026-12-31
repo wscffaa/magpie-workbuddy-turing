@@ -531,7 +531,7 @@ export function getTuringStatus({ checkOnDisk = false } = {}) {
   return {
     disabled: isDisabled,
     mode: rt ? rt.mode : null,
-    sdkDir: rt ? rt.sdkDir : null,
+    sdkDir: rt && rt.mode !== "file" ? rt.sdkDir : null,
     cached: !!cache,
     length: cache ? cache.token.length : 0,
     ageMs: cache ? Date.now() - cache.fetchedAt : null,
