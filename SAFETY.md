@@ -1,6 +1,6 @@
 # Safety & Operational Boundaries
 
-This document defines what `magpie-workbuddy-turing` touches, what it explicitly refuses to do, and how to roll back cleanly.
+These safety and rollback instructions apply to `magpie-workbuddy-turing` version `0.2.92-turing.6`.
 
 ## What this plugin does
 
@@ -15,6 +15,8 @@ This document defines what `magpie-workbuddy-turing` touches, what it explicitly
 - `/v2/plugin/auth/state` and `/v2/plugin/auth/token` use the shared CN gateway before the account domain or enterprise identity is known. With a known account, the five guarded paths use the device token for personal CN OAuth only. Enterprise accounts and endpoints, iOA, international sessions and API keys keep their existing authentication. `/v2/plugin/accounts` keeps its original headers.
 - Strips mutually exclusive `X-Machine-ID` and `X-Session-ID` headers **only when** a valid domestic `X-Device-Token` is attached.
 - Runs the native SDK inside a short-lived, isolated child Node.js process (`turing-worker.cjs`) with a 15s watchdog and 4m in-memory token cache (5m hard expiry, single-flight deduplication).
+
+- The domestic model guard rewrites only known directional billing IDs to the requested model. A paid request can accept its base ID, which alone provides no proof of the billing tier. An explicit free ID for a paid request and any different model are rejected.
 
 ## What this plugin never does
 

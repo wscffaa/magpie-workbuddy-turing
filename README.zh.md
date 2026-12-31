@@ -30,6 +30,7 @@
     <a href="#快速安装">快速安装</a> ·
     <a href="#agent-skill-与一键发给-ai-安装">Agent Skill</a> ·
     <a href="#这个插件改了什么">改动说明</a> ·
+    <a href="#国内版官方限免模型时间表与活动更新说明">限免时间表</a> ·
     <a href="#faq">FAQ</a> ·
     <a href="SAFETY.md">安全说明</a> ·
     <a href="SECURITY.md">漏洞反馈</a> ·
@@ -82,7 +83,7 @@
 </table>
 
 > [!IMPORTANT]
-> 本项目基于官方 [`@magpie-community/opencode-workbuddy-auth@0.2.92`](https://github.com/magpie-community/plugins)（MIT）修改，只在 `index.mjs` 里加了 5 处国内请求头注入调用。本仓库**不包含**任何腾讯客户端 `.node` / `.dll` 文件或账号数据。
+> 本项目（`0.2.92-turing.6`）基于 [`@magpie-community/opencode-workbuddy-auth@0.2.92`](https://github.com/magpie-community/plugins)（MIT）。安装包只包含源码，不包含腾讯客户端二进制文件或账号凭据。
 
 ## 这个插件改了什么
 
@@ -94,8 +95,23 @@
 | **国际版保持原样** | 国际版 `workbuddy-ai` 和 API Key 模式直接跳过这段逻辑；如果检测到 SDK 不是 `domestic` 国内版也会直接停用，两边能在同一个插件里一起用 |
 | **内存缓存 4 分钟** | 拿到的设备 token 只在内存里缓存 4 分钟（最多不超过 5 分钟，不长期落盘，并发请求只取一次），子进程带超时保护 |
 | **跟进官方 `0.2.92`** | 已同步官方 `0.2.92` 对复杂工具参数 `$ref` 递归展开的限流修复，避免畸形工具定义卡住插件进程 |
-| **响应模型一致性检查** | 默认核对上游返回的 `model` 字段；只要与请求的模型名不一致（含未开启别名开关时的 `-free` 后缀），立即中断流并返回 `503 model_swapped` 让 Magpie 切下一个号或路由池，不把换过模型的回复传给客户端 |
+| **响应模型一致性检查** | 国内版 `workbuddy` 默认将 DeepSeek V4.1 Flash、GLM-5.3 Flash 和 Hy4.1 Flash 的已知计费 ID 改回请求 ID。遇到其他不一致时，转发前返回 `503 model_swapped`，转发中则中止流。将 `allow_free_alias` 设为 `false` 可要求 ID 完全一致。 |
 | **不分发闭源二进制** | 仓库只放源码（CI 拦截 `.node` 文件入库）。macOS 和 Windows 复用本机 SDK，WSL2 复用宿主机 SDK，独立 Linux 在本机下载并校验 SDK |
+
+## 国内版官方限免模型时间表与活动更新说明
+
+下表按 2026 年 12 月 31 日公布的新年活动列出日期。费率和响应 ID 来自当天国内版模型目录和聊天请求的实测。
+
+| 模型 | 请求 ID（免费 / 付费） | 目录费率（免费 / 付费） | 上游 `model`（免费 / 付费） | 官方国内版限免时间 | `0.2.92-turing.6+` 默认行为 |
+| --- | --- | ---: | --- | --- | --- |
+| **DeepSeek-V4.1-Flash** | `deepseek-v4.1-flash` / `deepseek-v4.1-flash-paid` | 0 / 0.11 | `deepseek-v4.1-flash-free` / `deepseek-v4.1-flash` | **2026-12-31 至 2027-01-14** | 接受表中对应的回复，并改回请求 ID |
+| **GLM-5.3-Flash** | `glm-5.3-flash` / `glm-5.3-flash-paid` | 0 / 0.08 | `glm-5.3-flash-free` / `glm-5.3-flash` | **2026-12-31 至 2027-01-14** | 接受表中对应的回复，并改回请求 ID |
+| **Hy4.1-Flash** | `hy4.1-flash` / `hy4.1-flash-paid` | 0 / 0.03 | `hy4.1-flash-free` / `hy4.1-flash` | **2026-12-31 至 2027-01-31** | 接受表中对应的回复，并改回请求 ID |
+
+> [!IMPORTANT]
+> **限免活动变动时请更新插件。** 活动开始、轮换或结束时，国内版上游可能调整响应 ID。本次免费请求返回 `-free`，`-paid` 请求返回模型基名。为防止上游静默切换到其他模型，插件转发前遇到未知响应 ID 会返回 `503 model_swapped`。WorkBuddy 登录失效会出现 `401` 或 `12153` 等错误。已有发布版本检出目录可运行 `git pull --ff-only && bash install.sh` 更新。Windows 拉取后运行 `install.ps1`，也可通过随附的 [Agent Skill](#agent-skill-与一键发给-ai-安装) 更新。
+
+新年活动发布时，Hy4.1 Flash 的限免已经开始。适用范围、每日额度和实际扣费以 WorkBuddy 为准。[12 月 31 日活动报道](https://www.ithome.com/1/050/193.htm)、[腾讯混元 Hy4.1 Flash 发布说明](https://developer.cloud.tencent.com/article/2820650?policyId=1004)。
 
 ## 工作原理
 
@@ -215,6 +231,15 @@ npm run configure-magpie
 - **每个账号只在一个客户端使用。** 在 Magpie 停用 `@magpie-community/opencode-workbuddy-auth` 和 `magpie-workbuddy-plus`。在 `WorkBuddy.app` 内退出 Magpie 正在使用的账号，避免两个客户端同时消耗一次性刷新令牌。
 - **macOS。** 安装脚本会把校验过的国内版 SDK（约 2 MB）复制到本地桥接目录。退出账号后可关闭桌面端，以后移除桌面端也不影响桥接模块。
 - **长期运行的 Linux 账号池。** Wine 使用虚拟环境的设备指纹，令牌约 1,070 字符。如果有获授权的 Mac 或 Windows 主机能持续更新令牌，可将原生 SDK 签发的令牌（常见约 1,180 字符）通过 `WORKBUDDY_DEVICE_TOKEN_FILE` 只读挂载，使 Linux 重启前后仍由同一环境签发。令牌长度会变化，无法据此判断能否通过服务端校验。
+
+### Docker 持久化部署
+
+在 `ghcr.io/yetone/magpie` 的插件界面安装后，容器只具备 JavaScript 插件。Wine 和国内版 SDK 需要单独配置。临时安装在容器可写层的依赖会在重建时丢失，即使 OAuth 仍显示已登录，聊天也可能尚未就绪。
+
+- **只读挂载令牌。** 由获授权的 SDK 签发端持续更新文件。将文件所在目录只读挂载到 `/config/` 下，使容器能读到原子替换后的文件。在 Magpie 服务环境中设置 `WORKBUDDY_DEVICE_TOKEN_FILE=/config/workbuddy-runtime/device-token`。
+- **派生 Linux x86_64 镜像。** 将 `wine64` 装入镜像，并用 `WORKBUDDY_TURING_SHIM_DIR=/config/magpie-workbuddy-turing-shim` 指定桥接目录。挂载 `/config` 卷会覆盖镜像同路径的文件。部署时从镜像把桥接文件复制到卷内，或直接在卷内运行安装脚本。
+
+启用聊天路由前，在容器内的插件检出目录用服务的环境变量和挂载运行 `npm run test:live`。
 
 ## FAQ
 

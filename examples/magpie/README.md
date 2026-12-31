@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh.md)
 
-From the provider checkout, preview the plan, quit Magpie, then apply it.
+These examples apply to `0.2.92-turing.6`. From the provider checkout, preview the plan, quit Magpie, then apply it.
 
 ```sh
 npm run configure-magpie -- --dry-run
@@ -19,7 +19,7 @@ npm run configure-magpie
 
 Ordered domestic routing keeps requests on the active account, where repeated prompts can retain their KV cache. Cache hits can approach 97% for a stable repeated workload. Actual savings depend on traffic. Rotation spreads bursts across accounts on the same IP and can split a warm cache. With ordered routing, Magpie can pick the next eligible member while a throttled account is on `429` cooldown.
 
-Use these JSON files as patches to your own settings. Match providers and groups by `id`. The configure command adjusts the domestic provider and check-in only. Enable the optional international settings and group manually if you want them. Existing custom model lists are kept after removing `hy4.1-flash`, which WorkBuddy may serve as `hy4.1-flash-free` and trigger the strict model guard.
+Use these JSON files as patches to your own settings. Match providers and groups by `id`. The configure command adjusts the domestic provider and check-in only. Enable the optional international settings and group manually if you want them. The configure command retains custom model lists with the preset's `hy4.1-flash` exclusion. If your routing uses that model, add it back after applying the preset. The default CN guard accepts `hy4.1-flash-free` for it and still rejects cross-model replies.
 
 Before restarting Magpie, turn off `@magpie-community/opencode-workbuddy-auth` and `magpie-workbuddy-plus` in that instance. The former duplicates the provider. The latter can renew the same OAuth sign-in in the background. Sign out inside `WorkBuddy.app` for accounts you use in Magpie so two clients cannot spend the same single-use refresh token.
 

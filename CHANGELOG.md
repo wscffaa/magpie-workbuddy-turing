@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow `<upstream>-turing.<patch>`.
 
+## [0.2.92-turing.6] - 2026-12-31
+
+### Fixed
+
+- Normalize the six verified WorkBuddy CN billing IDs for DeepSeek V4.1 Flash, GLM-5.3 Flash and Hy4.1 Flash by default. Re-enabling the option clears a matching cached block on the next request.
+- 国内版默认统一 DeepSeek V4.1 Flash、GLM-5.3 Flash 和 Hy4.1 Flash 的六条已验证计费 ID。重新开启选项后，下次请求可立即解除对应的拦截缓存。
+
+### Documentation
+
+- Document persistent Docker deployments with a rotating read-only token mount or a derived Wine image.
+- 补充 Docker 持久化部署说明，支持只读挂载轮换令牌或使用包含 Wine 的派生镜像。
+
 ## [0.2.92-turing.5] - 2026-12-30
 
 ### Added

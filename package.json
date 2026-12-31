@@ -1,6 +1,6 @@
 {
   "name": "magpie-workbuddy-turing-auth",
-  "version": "0.2.92-turing.5",
+  "version": "0.2.92-turing.6",
   "description": "Magpie and OpenCode WorkBuddy provider with WorkBuddy CN Turing Shield SDK support on macOS, Linux (WSL2 and headless Wine), and Windows.",
   "type": "module",
   "main": "./opencode.mjs",

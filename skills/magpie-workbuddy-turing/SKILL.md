@@ -7,12 +7,14 @@ description: >-
 
 # WorkBuddy CN Turing Shield in Magpie
 
+Provider release `0.2.92-turing.6`.
+
 ## Safety and scope
 
 - Use the official WorkBuddy CN SDK from the local client, or the official SDK archive verified with SHA-256 by Linux setup. This repository ships zero proprietary binaries.
 - Keep `workbuddy-ai` and API-key sessions on their existing request paths. A short-lived worker acquires the device token for CN and shares a four-minute in-memory cache across concurrent requests.
 - The domestic OAuth state and token routes run before the account domain or enterprise identity is known. Once that context is available, only personal CN OAuth uses the device token. Enterprise and iOA requests keep their existing authentication, and the accounts list keeps its original headers.
-- Keep `servedGuard` strict. With the default `allow_free_alias` setting, a response that says it served a different model returns `503 model_swapped`. Magpie can try another account or provider.
+- Keep `servedGuard` strict across models. The domestic default accepts known billing IDs for the requested model. Set `allow_free_alias` to `false` to require an exact ID.
 - Keep OAuth credentials and device-token file contents out of logs and chats. Before running an install or uninstall command, confirm which Magpie instance and shim directory it will modify.
 
 ## Check out the provider
@@ -49,6 +51,10 @@ npm run test:live
 
 The installer skips local shim setup, adds the provider through the Magpie CLI and runs the file-mode self-test. Set the same variable in the Magpie service or container environment and restart Magpie if it was already running. For long-running Linux pools, Wine uses a virtualized fingerprint (roughly 1,070 token characters). If an authorized Mac or Windows host can rotate its native SDK output (often around 1,180 characters), mount that output read-only to keep the producer environment stable. Token length cannot establish acceptance.
 
+### Docker persistent deployment
+
+The Plugins UI in `ghcr.io/yetone/magpie` installs the provider without Wine or the SDK. Container recreation removes dependencies installed only in the writable layer. Mount an authorized producer's rotating token directory read-only under `/config/` and set `WORKBUDDY_DEVICE_TOKEN_FILE` to the file inside that mount. On Linux x86_64, a derived image can provide `wine64` and seed the shim at `WORKBUDDY_TURING_SHIM_DIR=/config/magpie-workbuddy-turing-shim` on the mounted `/config` volume. Run `npm run test:live` inside the container with the same environment and mounts used by Magpie. See the [Docker deployment instructions](https://github.com/wscffaa/magpie-workbuddy-turing#docker-persistent-deployment).
+
 ## Configure Magpie
 
 From the provider checkout, preview the plan and check the listed warnings. Quit Magpie before applying.
@@ -74,9 +80,12 @@ The unit suite uses fixtures. The live self-test uses either a local SDK (`nativ
 
 ## Troubleshooting
 
+> [!IMPORTANT]
+> **Update the plugin when a WorkBuddy CN promotion changes.** The server can relabel free replies with `-free` and use the base ID for a `-paid` request. The guard returns `503 model_swapped` if it encounters an unrecognized response ID before relay. A sign-in failure is diagnosed separately using codes such as `401` or `12153`. Check the [published schedule and alias table](https://github.com/wscffaa/magpie-workbuddy-turing#workbuddy-cn-limited-time-free-schedule--billing-aliases). Update an existing release checkout with `git pull --ff-only && bash install.sh`, pull and run `install.ps1` on Windows, or follow this skill's installation steps for the target Magpie instance.
+
 - **`401` or `12153`** — Check the selected SDK and client installation. The five CN hooks cover OAuth and refresh (`call`), quota or check-in (`meterAsked`), `/v3/config`, speech and chat. Stagger re-logins, keep each account signed in to one client and avoid aggressive billing polling.
 - **`503 turing_token_unavailable`** — Eligible CN requests stop before sending and leave the saved OAuth sign-in in place. A Magpie Plugins UI install alone does not set up a usable local token source. From the provider checkout run `bash install.sh` or `npm run setup-shim` (Windows: `install.ps1`), then `npm run test:live`. In file mode, check the producer and mount.
-- **`503 model_swapped`** — Check requested and served model IDs. The default guard rejects `hy4.1-flash` → `hy4.1-flash-free` as an alias change. Follow the existing Magpie failover flow.
+- **`503 model_swapped`** — Check requested and served model IDs. Check whether `allow_free_alias` was explicitly turned off. A mismatch in the first model-bearing event returns 503, which lets Magpie try another account. A later mismatch aborts the stream.
 - **`token-file-invalid-size`** — Check for a regular file of 1 to 65,536 bytes. JSON formatting and trailing newlines count toward the limit.
 - **Headless Wine startup** — Verify that setup ran `wineboot --init` for the dedicated Wine prefix. Check whether an inherited `LD_PRELOAD` affects Wine. Setup and the Wine worker clear it for their child processes.
 - **Windows 8.3 path such as `RUNNER~1`** — Compare the canonical paths of the SDK and junction target with `fs.realpathSync.native`.

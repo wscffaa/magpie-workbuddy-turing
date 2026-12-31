@@ -7370,10 +7370,30 @@ function cnEstimateOption() {
 // and a request for any other is answered here, never sent. A price that
 // can't be read is not free, and a list that can't be read sends nothing.
 const FREE_ONLY = "free_only"
-// ALLOW_FREE_ALIAS treats hy4.1-flash-free as the same model as hy4.1-flash
-// (the free billing id WorkBuddy answers under). Off: any model other than
-// the one asked for is stopped with 503 model_swapped (see servedGuard).
+// Keep the existing preference key so an explicit opt-out survives an upgrade.
 const ALLOW_FREE_ALIAS = "allow_free_alias"
+
+function cnBillingAliasOption() {
+  return {
+    key: ALLOW_FREE_ALIAS,
+    default: true,
+    label: "Normalize WorkBuddy CN billing model IDs",
+    description: "Show the requested model ID when WorkBuddy CN replies with a known billing ID for that same model. Turn off to require exact IDs. A returned ID alone cannot confirm the billing tier.",
+    labels: {
+      zh: "统一 WorkBuddy 国内版计费模型 ID",
+      "zh-TW": "統一 WorkBuddy 國內版計費模型 ID",
+      ja: "WorkBuddy 中国版の課金モデル ID を正規化",
+      de: "WorkBuddy CN: Abrechnungs-IDs vereinheitlichen",
+    },
+    descriptions: {
+      zh: "国内版用同一模型的已知计费 ID 返回时，显示请求时的模型 ID。关闭后要求 ID 完全一致。仅凭返回 ID 无法确认计费档位。",
+      "zh-TW": "國內版以同一模型的已知計費 ID 回覆時，顯示請求時的模型 ID。關閉後要求 ID 完全一致。僅憑回覆 ID 無法確認計費級別。",
+      ja: "中国版が同じモデルの既知の課金 ID で返答した場合、リクエスト時のモデル ID を表示します。オフにすると ID の完全一致が必要です。返答の ID だけでは課金区分を確認できません。",
+      de: "Zeigt die angefragte Modell-ID, wenn WorkBuddy CN mit einer bekannten Abrechnungs-ID desselben Modells antwortet. Aus verlangt identische IDs. Die Antwort-ID allein belegt keine Tarifstufe.",
+    },
+  }
+}
+
 // PRICE_TTL is how long a list read for that check is used before it is
 // read again: a promotion that ends stops counting as free within it.
 const PRICE_TTL = 60_000
@@ -7406,46 +7426,62 @@ function notFree(site, model, why) {
 
 // ---- strict served-model guard ----
 //
-// A reply names the model that answered it: a chat chunk's `model`, a
-// Messages event's `message.model`, a Responses event's `response.model`.
-// WorkBuddy answers a request for hy4.1-flash with hy4.1-flash-free, the
-// free billing id of the same Hy4.1-Flash model; magpie's swap check does
-// not know the -free suffix, so it marks every such call as another model
-// (● 换了模型). This guard reads the first model the reply names before
-// anything is handed to magpie:
-//   - the model asked for: the reply passes as it came;
-//   - a name in SERVED_ALIASES mapped to the model asked for, when
-//     allow_free_alias is on: the reply's model fields are written back to
-//     the model asked for (the same model's billing id, not a swap);
-//   - anything else: the upstream body is cancelled and a 503
-//     model_swapped answer goes back, so magpie fails this account and asks
-//     the next account or the next member of the routing group. Nothing of
-//     the other model's reply reaches the client.
-// Every later chunk is watched too: a reply that names another model after
-// the first passes ends the stream with an error instead of carrying it on.
-const SERVED_ALIASES = new Map([["hy4.1-flash-free", "hy4.1-flash"]])
+// The initial model-bearing event can still be rejected with HTTP 503.
+// Later events are checked before relay and can stop an already-open stream.
+const SERVED_ALIASES = new Map([
+  ["deepseek-v4.1-flash", "deepseek-v4.1-flash-free"],
+  ["deepseek-v4.1-flash-paid", "deepseek-v4.1-flash"],
+  ["glm-5.3-flash", "glm-5.3-flash-free"],
+  ["glm-5.3-flash-paid", "glm-5.3-flash"],
+  ["hy4.1-flash", "hy4.1-flash-free"],
+  ["hy4.1-flash-paid", "hy4.1-flash"],
+])
 const SERVED_SCAN_MAX = 262144
 const SWAPPED_BLOCK_MS = 10 * 60_000
 const swappedBlocked = new Map()
 
-function servedModelOf(v) {
-  if (!v || typeof v !== "object") return ""
-  if (typeof v.model === "string" && v.model) return v.model
-  if (typeof v.message?.model === "string" && v.message.model) return v.message.model
-  if (typeof v.response?.model === "string" && v.response.model) return v.response.model
-  return ""
+function servedAliasOf(site, asked, allowAlias) {
+  if (site.ai) {
+    return allowAlias === true && asked === "hy4.1-flash" ? "hy4.1-flash-free" : undefined
+  }
+  // Look up the original request once. A paid request cannot follow the base ID to a free ID.
+  return allowAlias === false ? undefined : SERVED_ALIASES.get(asked)
 }
 
-function servedModelInSSE(text) {
-  for (const line of text.split("\n")) {
-    const m = /^data:\s?(.*)$/.exec(line.replace(/\r$/, ""))
-    if (!m || m[1] === "[DONE]") continue
-    try {
-      const model = servedModelOf(JSON.parse(m[1]))
-      if (model) return model
-    } catch {}
+function servedFields(value) {
+  return [value, value?.message, value?.response].filter((field) => typeof field?.model === "string" && field.model)
+}
+
+function mismatchedModel(fields, asked, alias) {
+  return fields.find(({ model }) => model !== asked && model !== alias)?.model
+}
+
+function servedJSON(text) {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return null
   }
-  return ""
+}
+
+const servedDataLine = /^(?:data:|data$)/
+
+function servedSSEValue(event) {
+  const data = event.split(/\r\n|[\r\n]/).filter((line) => servedDataLine.test(line))
+    .map((line) => line.slice(5).replace(/^ /, "")).join("\n")
+  return servedJSON(data)
+}
+
+function* servedEvents(text, ended = false) {
+  // A CR at the end of a chunk may be the first byte of CRLF.
+  const ready = !ended && text.endsWith("\r") ? text.slice(0, -1) : text
+  let start = 0
+  for (const boundary of ready.matchAll(/(?:\r\n|\r(?!\n)|(?<!\r)\n){2}/g)) {
+    const separator = boundary[0]
+    const end = boundary.index + separator.length
+    yield { event: text.slice(start, boundary.index), separator, end }
+    start = end
+  }
 }
 
 function modelSwapped(site, asked, served) {
@@ -7523,119 +7559,99 @@ function servedRewrite(asked, alias, sse) {
   const dec = new TextDecoder()
   const enc = new TextEncoder()
   let rest = ""
-  let whole = ""
-  const bad = (model) => new Error(`WorkBuddy answered model ${model} when ${asked} was asked`)
-  const fix = (v) => {
-    if (!v || typeof v !== "object") return false
-    let changed = false
-    const set = (o, k) => {
-      if (o && typeof o === "object" && o[k] === alias) {
-        o[k] = asked
-        changed = true
-      }
-    }
-    set(v, "model")
-    set(v.message, "model")
-    set(v.response, "model")
-    return changed
+  const rewrite = (value) => {
+    const fields = servedFields(value)
+    const mismatch = mismatchedModel(fields, asked, alias)
+    if (mismatch) throw new Error(`WorkBuddy answered model ${mismatch} when ${asked} was asked`)
+    const aliases = fields.filter(({ model }) => model === alias)
+    for (const field of aliases) field.model = asked
+    return aliases.length > 0
   }
-  const check = (v) => {
-    const m = servedModelOf(v)
-    if (m && m !== asked && m !== alias) throw bad(m)
-    return fix(v)
+  const rewriteEvent = (event) => {
+    const value = servedSSEValue(event)
+    if (!rewrite(value)) return event
+    const lines = event.split(/\r\n|[\r\n]/)
+    const first = lines.findIndex((line) => servedDataLine.test(line))
+    lines[first] = `data: ${JSON.stringify(value)}`
+    return lines.filter((line, index) => index === first || !servedDataLine.test(line))
+      .join(event.match(/\r\n|[\r\n]/)?.[0] ?? "\n")
   }
-  const line = (l) => {
-    const raw = l.replace(/\r$/, "")
-    const m = /^data:\s?(.*)$/.exec(raw)
-    if (!m || m[1] === "[DONE]") return l
-    let v
-    try {
-      v = JSON.parse(m[1])
-    } catch {
-      return l
+  const relayEvents = (ctl, ended) => {
+    let offset = 0
+    for (const { event, separator, end } of servedEvents(rest, ended)) {
+      ctl.enqueue(enc.encode(rewriteEvent(event) + separator))
+      offset = end
     }
-    return check(v) ? `data: ${JSON.stringify(v)}` : l
+    rest = rest.slice(offset)
   }
   return new TransformStream({
     transform(chunk, ctl) {
-      const text = dec.decode(chunk, { stream: true })
-      if (!sse) {
-        whole += text
-        return
-      }
-      rest += text
-      const lines = rest.split("\n")
-      rest = lines.pop()
-      if (lines.length) ctl.enqueue(enc.encode(lines.map(line).join("\n") + "\n"))
+      rest += dec.decode(chunk, { stream: true })
+      if (sse) relayEvents(ctl, false)
     },
     flush(ctl) {
-      if (!sse) {
-        whole += dec.decode()
-        if (!whole.trim()) return
-        let v
-        try {
-          v = JSON.parse(whole)
-        } catch {
-          ctl.enqueue(enc.encode(whole))
-          return
-        }
-        if (check(v)) ctl.enqueue(enc.encode(JSON.stringify(v)))
-        else ctl.enqueue(enc.encode(whole))
-        return
-      }
       rest += dec.decode()
-      if (rest) ctl.enqueue(enc.encode(line(rest)))
+      if (!rest) return
+      if (sse) {
+        relayEvents(ctl, true)
+        if (rest) ctl.enqueue(enc.encode(rewriteEvent(rest)))
+      } else {
+        const value = servedJSON(rest)
+        ctl.enqueue(enc.encode(rewrite(value) ? JSON.stringify(value) : rest))
+      }
     },
   })
 }
 
-async function servedGuard(site, res, asked, { allowAlias = false, maxBytes = SERVED_SCAN_MAX } = {}) {
+async function servedGuard(site, res, asked, { allowAlias, maxBytes = SERVED_SCAN_MAX } = {}) {
   if (!res || !res.body || typeof asked !== "string" || !asked) return { res, served: "", verdict: "unknown" }
   const ctype = res.headers.get("content-type") ?? ""
   const sse = /event-stream/i.test(ctype)
   const json = !sse && /json/i.test(ctype)
   if (!sse && !json) return { res, served: "", verdict: "unknown" }
+  const alias = servedAliasOf(site, asked, allowAlias)
   const reader = res.body.getReader()
   const dec = new TextDecoder()
   const chunks = []
   let text = ""
-  let served = ""
+  let bytes = 0
+  let fields = []
   let ended = false
-  while (!served && text.length < maxBytes) {
+  while (!fields.length && bytes < maxBytes) {
     const { done, value } = await reader.read()
+    ended = done
     if (done) {
-      ended = true
-      break
+      text += dec.decode()
+    } else {
+      chunks.push(value)
+      bytes += value.byteLength
+      text += dec.decode(value, { stream: true })
     }
-    chunks.push(value)
-    text += dec.decode(value, { stream: true })
-    if (sse) served = servedModelInSSE(text)
-    else {
-      try {
-        served = servedModelOf(JSON.parse(text))
-      } catch {}
+    if (sse) {
+      let offset = 0
+      for (const { event, end } of servedEvents(text, done)) {
+        offset = end
+        fields = servedFields(servedSSEValue(event))
+        if (fields.length) break
+      }
+      text = text.slice(offset)
+      if (done && !fields.length) fields = servedFields(servedSSEValue(text))
+    } else {
+      fields = servedFields(servedJSON(text))
     }
+    if (done) break
   }
-  if (!served) {
-    return {
-      res: new Response(servedStream(chunks, ended ? null : reader), { status: res.status, statusText: res.statusText, headers: servedHeaders(res) }),
-      served: "",
-      verdict: "unknown",
-    }
+  const mismatch = mismatchedModel(fields, asked, alias)
+  if (mismatch) {
+    try {
+      await reader.cancel()
+    } catch {}
+    return { res: modelSwapped(site, asked, mismatch), served: mismatch, verdict: "swapped" }
   }
-  const alias = SERVED_ALIASES.get(served) === asked ? served : ""
-  if (served === asked) {
-    const body = servedStream(chunks, ended ? null : reader).pipeThrough(servedRewrite(asked, "", sse))
-    return { res: new Response(body, { status: res.status, statusText: res.statusText, headers: servedHeaders(res) }), served, verdict: "same" }
-  }
-  if (allowAlias && alias) {
-    const body = servedStream(chunks, ended ? null : reader).pipeThrough(servedRewrite(asked, alias, sse))
-    return { res: new Response(body, { status: res.status, statusText: res.statusText, headers: servedHeaders(res) }), served, verdict: "alias" }
-  }
-  try {
-    await reader.cancel()
-  } catch {}
-  return { res: modelSwapped(site, asked, served), served, verdict: "swapped" }
+  const served = fields[0]?.model ?? ""
+  const verdict = !served ? "unknown" : fields.some(({ model }) => model === alias) ? "alias" : "same"
+  const body = servedStream(chunks, ended ? null : reader).pipeThrough(servedRewrite(asked, alias, sse))
+  return { res: new Response(body, { status: res.status, statusText: res.statusText, headers: servedHeaders(res) }), served, verdict }
 }
 
 // ---- speech -------------------------------------------------------------------
@@ -8286,7 +8302,7 @@ function makePlugin(site) {
             de: `Entfernt den Namen von DeepSeek Harness aus dem, was an ${site.name} gesendet wird: die erste Zeile sowie die Zeilen zu seinem Checkout und seiner Web-GUI. Pfade, Befehle und Tools bleiben unverändert.`,
           },
         },
-        {
+        site.ai ? {
           key: ALLOW_FREE_ALIAS,
           label: "Treat hy4.1-flash-free as hy4.1-flash",
           description: `WorkBuddy answers a request for hy4.1-flash with the model id hy4.1-flash-free, the free billing id of the same Hy4.1-Flash model. Off: any reply whose model differs from the one asked for is stopped and answered 503, so magpie tries the next account or pool. On: a reply under hy4.1-flash-free is accepted and its model field is written back to hy4.1-flash, so magpie doesn't mark the account as having switched models. Other models are always stopped.`,
@@ -8297,7 +8313,7 @@ function makePlugin(site) {
             ja: `WorkBuddy は hy4.1-flash のリクエストに、同じ Hy4.1-Flash モデルの無料課金 id である hy4.1-flash-free で答えます。オフ：返答の model がリクエストと違えば中断して 503 を返し、magpie が次のアカウントやルーティングプールを試します。オン：hy4.1-flash-free の返答を受け入れ、model フィールドを hy4.1-flash に書き戻すので、magpie はそのアカウントを別モデルに切り替えたと記録しません。ほかのモデルは常に中断します。`,
             de: `WorkBuddy antwortet auf eine Anfrage für hy4.1-flash mit der Modell-id hy4.1-flash-free, der kostenlosen Abrechnungs-id desselben Hy4.1-Flash-Modells. Aus: Jede Antwort, deren Modell vom angefragten abweicht, wird abgebrochen und mit 503 beantwortet, sodass magpie das nächste Konto oder den nächsten Pool versucht. Ein: Eine Antwort unter hy4.1-flash-free wird angenommen und ihr model-Feld auf hy4.1-flash zurückgeschrieben, sodass magpie das Konto nicht als Modellwechsel markiert. Andere Modelle werden immer abgebrochen.`,
           },
-        },
+        } : cnBillingAliasOption(),
         // the China build's deepseek-v4.1-flash window counted from this
         // machine's ledger and routed on (CN_ESTIMATE, plugins#1806)
         ...(site.ai ? [] : [cnEstimateOption()]),
@@ -8483,8 +8499,12 @@ function makePlugin(site) {
             // gets the empty reply between them up front (see endsAfterTools)
             const model = chat?.model
             const swappedKey = typeof model === "string" && model ? `${site.id}|${a.uid ?? a.accountId ?? ""}|${model}` : ""
+            const allowAlias = magpie?.option?.(site.id, ALLOW_FREE_ALIAS)
             const blocked = swappedKey ? swappedBlockOf(swappedKey) : null
-            if (blocked) return modelSwapped(site, model, blocked.served)
+            if (blocked) {
+              if (blocked.served !== servedAliasOf(site, model, allowAlias)) return modelSwapped(site, model, blocked.served)
+              swappedBlocked.delete(swappedKey)
+            }
             // a system prompt WorkBuddy refused before goes as the user's
             // words at once (see systemAsUser)
             const sysKey = native ? "" : digestOf(systemKeyOf(chat))
@@ -8589,7 +8609,7 @@ function makePlugin(site) {
             // renewed here: a mark the account had comes off
             if (res.status >= 400) return explained(res,native && !nativeOf(site, model) && [400, 404, 500].includes(res.status) ? messagesHint(site, model) : "")
             if (res.ok && typeof model === "string" && model) {
-              const g = await servedGuard(site, res, model, { allowAlias: magpie?.option?.(site.id, ALLOW_FREE_ALIAS) === true })
+              const g = await servedGuard(site, res, model, { allowAlias })
               if (g.verdict === "swapped") {
                 rememberSwapped(swappedKey, g.served)
                 return g.res
