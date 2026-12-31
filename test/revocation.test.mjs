@@ -18,6 +18,235 @@ function revoked(refresh, extra = "") {
   }), { status: 401 })
 }
 
+async function chat(plugin, state) {
+  const loader = await plugin.auth.loader(async () => state.value)
+  return loader.fetch(ai.endpoint + "/v2/chat/completions", {
+    method: "POST",
+    body: JSON.stringify({ model: "fixture-model", messages: [{ role: "user", content: "fixture" }] }),
+  })
+}
+
+function rotation(id) {
+  return Response.json({ data: { accessToken: `rotated-${id}`, refreshToken: `next-${id}`, expiresIn: 3600 } })
+}
+
+test("busy renewal lock only permits live access for the original account", async t => {
+  const calls = []
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    calls.push([new URL(url).pathname, new Headers(init.headers).get("Authorization")])
+    return new Response("ok")
+  })
+  for (const mode of ["expired", "logout", "switch", "live"]) {
+    const a = account(mode, `busy-${mode}`, `busy-r-${mode}`, Date.now() + (mode === "expired" ? -1 : 30000))
+    const state = { value: a }
+    let locks = 0
+    const plugin = await WorkBuddyAIAuthPlugin({ client: { auth: { lock: async () => {
+      locks++
+      if (mode === "logout") state.value = undefined
+      if (mode === "switch") state.value = account("other", "other-access", "other-refresh")
+      throw new Error("RenewBusy")
+    } } } })
+    const res = await chat(plugin, state)
+    await res.text()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(locks, 1)
+    assert.equal(_internal.refusedSignIn(ai, a), undefined)
+    if (mode === "live") {
+      assert.equal(res.status, 200)
+      assert.ok(calls.some(([path]) => path === "/v2/chat/completions"))
+      assert.ok(calls.some(([path]) => path === "/v2/report"))
+      assert.ok(calls.every(([path, header]) => !path.endsWith("/refresh") && header === `Bearer ${a.access}`))
+    } else {
+      assert.equal(res.status, 503)
+      assert.equal(res.headers.get("X-Magpie-Sign-In"), "kept")
+      assert.deepEqual(calls, [])
+    }
+  }
+})
+
+test("account changes during config and before report flush stop delayed sends", async t => {
+  const calls = []
+  const state = { value: account("delay", "delay-access", "delay-refresh") }
+  const other = account("delay-other", "delay-other-access", "delay-other-refresh")
+  t.mock.method(globalThis, "fetch", async url => {
+    const path = new URL(url).pathname
+    calls.push(path)
+    if (path === "/v3/config") state.value = other
+    return new Response("ok")
+  })
+  const plugin = await WorkBuddyAIAuthPlugin({})
+  assert.equal((await chat(plugin, state)).status, 503)
+  assert.deepEqual(calls, ["/v3/config"])
+  const a = state.value
+  const res = _internal.reporting(ai, a, {}, new Response("ok"), async () => state.value)
+  state.value = undefined
+  await res.text()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(calls, ["/v3/config"])
+})
+
+test("ignored active save retries under lock and never replays the spent credential", async t => {
+  const original = account("ignored", "ignored-access", "ignored-refresh", Date.now() - 1)
+  const state = { value: original }
+  const { client, maxDepth } = lockedClient(state)
+  let saves = 0
+  client.auth.set = async ({ body }) => {
+    if (++saves === 2) state.value = body
+    return { data: true }
+  }
+  const calls = t.mock.method(globalThis, "fetch", async () => rotation("ignored"))
+  const plugin = await WorkBuddyAIAuthPlugin({ client })
+  const fresh = () => _internal.fresh(ai, client, state.value, async () => state.value)
+  assert.equal((await fresh()).access, "rotated-ignored")
+  assert.equal(state.value, original)
+  assert.equal((await plugin.auth.refresh(original)).access, "rotated-ignored")
+  assert.equal((await fresh()).access, "rotated-ignored")
+  assert.equal(state.value.refresh, "next-ignored")
+  assert.equal(saves, 2)
+  assert.equal(calls.mock.callCount(), 1)
+  assert.equal(maxDepth(), 1)
+})
+
+test("direct fresh checks before an unconditional save and after a silent switch", async t => {
+  for (const mode of ["before", "during"]) {
+    const old = account(mode, `direct-${mode}`, `direct-r-${mode}`, Date.now() - 1)
+    const other = account("replacement", "other", "other-r")
+    const state = { value: old }
+    const { client } = lockedClient(state)
+    let writes = 0
+    client.auth.set = async ({ body }) => {
+      writes++
+      state.value = mode === "before" ? body : other
+      return { data: true }
+    }
+    t.mock.method(globalThis, "fetch", async () => {
+      if (mode === "before") state.value = other
+      return rotation(mode)
+    })
+    await assert.rejects(_internal.fresh(ai, client, old, async () => state.value), { name: "StaleRenewalError" })
+    assert.equal(state.value, other)
+    assert.equal(writes, mode === "before" ? 0 : 1)
+  }
+})
+
+for (const mode of ["reauth", "logout", "switch"]) {
+  for (const outcome of ["success", "revocation"]) {
+    test(`host keeps the original account key on ${mode} after ${outcome}`, async t => {
+      const id = `${mode}-${outcome}`
+      const original = account(id, `access-${id}`, `refresh-${id}`, Date.now() - 1)
+      const replacement = account(mode === "reauth" ? id : "other", `new-${id}`, `new-r-${id}`)
+      const rows = { first: original, second: replacement }
+      let selected = "first"
+      const key = selected
+      const state = { get value() { return rows[key] }, set value(v) { rows[key] = v } }
+      const { client, maxDepth } = lockedClient(state)
+      const plugin = await WorkBuddyAIAuthPlugin({ client })
+      const calls = t.mock.method(globalThis, "fetch", async () => {
+        if (mode === "switch") selected = "second"
+        else rows.first = mode === "logout" ? undefined : replacement
+        return outcome === "success" ? rotation(id) : revoked(id)
+      })
+      const result = hostRefresh(plugin, client, ai, state)
+      if (outcome === "success") {
+        const { fields, discarded } = await result
+        assert.equal(fields.access, `rotated-${id}`)
+        assert.equal(discarded, mode !== "switch")
+        if (mode === "switch") assert.equal(rows.first.access, fields.access)
+      } else if (mode === "switch") await assert.rejects(result, { signIn: "expired" })
+      else assert.ok((await result).suppressed)
+      assert.equal(rows[selected], mode === "logout" ? undefined : replacement)
+      assert.equal(_internal.refusedSignIn(ai, replacement), undefined)
+      assert.equal(maxDepth(), 1)
+      assert.equal(calls.mock.callCount(), 1)
+    })
+  }
+}
+
+test("a shared refresh success cannot transfer access to a different owner", async t => {
+  const plugin = await WorkBuddyAIAuthPlugin({})
+  const first = account("first", "first-a", "shared-success")
+  const second = account("second", "second-a", first.refresh)
+  const calls = t.mock.method(globalThis, "fetch", async () => rotation("first"))
+  const results = await Promise.allSettled([plugin.auth.refresh(first), plugin.auth.refresh(second)])
+  assert.equal(results[0].value.access, "rotated-first")
+  assert.equal(results[1].status, "rejected")
+  await assert.rejects(plugin.auth.refresh(second), /renewal pending/)
+  assert.equal(calls.mock.callCount(), 1)
+  assert.equal(_internal.refusedSignIn(ai, second), undefined)
+})
+
+test("a repeated callback or release error cannot spend the credential twice", async t => {
+  for (const mode of ["repeat", "release"]) {
+    const a = account(mode, `${mode}-a`, `${mode}-r`, Date.now() - 1)
+    const state = { value: a }
+    const calls = t.mock.method(globalThis, "fetch", async () => rotation(mode))
+    const client = { auth: {
+      lock: async (_, fn) => {
+        await fn(state.value)
+        if (mode === "repeat") await fn(state.value)
+        else throw new Error("release")
+      },
+      set: async ({ body }) => { state.value = body },
+    } }
+    const plugin = await WorkBuddyAIAuthPlugin({ client })
+    const res = await chat(plugin, state)
+    assert.equal(res.status, 503)
+    assert.equal(res.headers.get("X-Magpie-Sign-In"), "kept")
+    assert.equal(state.value.access, `rotated-${mode}`)
+    assert.equal(calls.mock.callCount(), 1)
+  }
+})
+
+test("model listing rechecks silent writes without nesting the renewal lock", async t => {
+  const a = account("list", "list-a", "list-r", Date.now() - 1)
+  const state = { value: a }
+  const { client, maxDepth } = lockedClient(state)
+  client.auth.set = async () => ({ data: true })
+  const plugin = await WorkBuddyAIAuthPlugin({ client })
+  const paths = []
+  t.mock.method(globalThis, "fetch", async url => {
+    paths.push(new URL(url).pathname)
+    return rotation("list")
+  })
+  await plugin.provider.models({ models: {} }, { auth: a })
+  assert.deepEqual(paths, ["/v2/plugin/auth/token/refresh"])
+  assert.equal((await plugin.auth.refresh(a)).access, "rotated-list")
+  assert.equal(paths.length, 1)
+  assert.equal(maxDepth(), 1)
+})
+
+test("seven independent authorizations isolate one refusal and reuse six rotations", async t => {
+  const accounts = Array.from({ length: 7 }, (_, i) => account(`row-${i}`, `row-a-${i}`, `row-r-${i}`))
+  const calls = t.mock.method(globalThis, "fetch", async (_, init) => {
+    const token = new Headers(init.headers).get("X-Refresh-Token")
+    return token === accounts[0].refresh ? revoked(token) : rotation(token)
+  })
+  const plugin = await WorkBuddyAIAuthPlugin({})
+  for (let round = 0; round < 2; round++) {
+    await assert.rejects(plugin.auth.refresh(accounts[0]), { signIn: "expired" })
+    for (const a of accounts.slice(1)) assert.equal((await plugin.auth.refresh(a)).access, `rotated-${a.refresh}`)
+  }
+  assert.equal(calls.mock.callCount(), 7)
+  const state = { value: accounts[0] }
+  assert.equal((await chat(plugin, state)).headers.get("X-Magpie-Sign-In"), "expired")
+  assert.equal(calls.mock.callCount(), 7)
+})
+
+test("refresh distinguishes explicit revocation from ambiguous and transient failures", async t => {
+  const plugin = await WorkBuddyAIAuthPlugin({})
+  for (const [status, code, msg, expired] of [
+    [400, 0, "invalid_grant", true], [400, 12153, "revoked", true], [401, 0, "revoked", true],
+    [400, 12153, "", false], [401, 0, "", false], [400, 0, "revoked", false],
+    [429, 12153, "invalid_grant", false], [503, 12153, "invalid_grant", false],
+  ]) {
+    const id = `${status}-${code}-${msg}`
+    t.mock.method(globalThis, "fetch", async () => Response.json({ code, msg }, { status }))
+    const a = account(id, `a-${id}`, `r-${id}`)
+    await assert.rejects(plugin.auth.refresh(a), error => (error.signIn === "expired") === expired)
+    assert.equal(!!_internal.refusedSignIn(ai, a), expired)
+  }
+})
+
 function sameStored(a, b) {
   return !!a && !!b && a.access === b.access && a.refresh === b.refresh && a.uid === b.uid
 }
@@ -36,21 +265,21 @@ function lockedClient(state) {
   return { client, maxDepth: () => maxDepth }
 }
 
-async function hostRefresh(plugin, client, site, state, { switchAfter = null, switchOnError = null, skipHook = false } = {}) {
+async function hostRefresh(plugin, client, site, state, { switchAfter, switchOnError, original = state.value } = {}) {
   let fields
   let discarded = false
   let suppressed = false
   await client.auth.lock({ path: { id: site.id } }, async held => {
-    if (skipHook) return
+    if (!sameStored(held, original)) return
     try {
       fields = await plugin.auth.refresh(held)
     } catch (error) {
-      if (switchOnError) state.value = switchOnError
+      if (switchOnError !== undefined) state.value = switchOnError
       if (sameStored(state.value, held)) throw error
       suppressed = true
       return
     }
-    if (switchAfter) state.value = switchAfter
+    if (switchAfter !== undefined) state.value = switchAfter
     if (fields && sameStored(state.value, held)) state.value = { ...state.value, ...fields }
     else if (fields) discarded = true
   })
@@ -137,9 +366,9 @@ test("lock callback that never runs does not spend the refresh token", async t =
     body: JSON.stringify({ model: "default-model", messages: [{ role: "user", content: "fixture" }] }),
   })
 
-  assert.equal(response.status, 200)
-  assert.deepEqual(calls, ["/v3/config", "/v2/chat/completions"])
-  assert.equal(calls.includes("/v2/plugin/auth/token/refresh"), false)
+  assert.equal(response.status, 503)
+  assert.equal(response.headers.get("X-Magpie-Sign-In"), "kept")
+  assert.deepEqual(calls, [])
 })
 
 test("loader turns a logout during refresh into a controlled kept sign-out response", async t => {
@@ -179,7 +408,7 @@ test("loader turns a logout during refresh into a controlled kept sign-out respo
 
 test("a late refresh cannot overwrite a reauthorized account or return its old token", async t => {
   let stored = account("stale-old", "fixture-old-access", "fixture-old-refresh", Date.now() - 1)
-  const reauthorized = account("stale-new", "fixture-new-access", "fixture-new-refresh", Date.now() + 3600_000)
+  const reauthorized = account(stored.uid, "fixture-new-access", "fixture-new-refresh", Date.now() + 3600_000)
   const refreshReplies = [
     { accessToken: "fixture-old-renewed-access", refreshToken: "fixture-old-renewed-refresh", expiresIn: 3600 },
     { accessToken: "fixture-new-access-2", refreshToken: "fixture-new-refresh-2", expiresIn: 3600 },
@@ -245,7 +474,7 @@ test("a late refresh cannot overwrite a reauthorized account or return its old t
 
 test("a late revoked response does not mark the reauthorized session", async t => {
   const old = account("late-revoked-old", "fixture-late-revoked-old-access", "fixture-late-revoked-old-refresh", Date.now() - 1)
-  const reauthorized = account("late-revoked-new", "fixture-late-revoked-new-access", "fixture-late-revoked-new-refresh", Date.now() + 3600_000)
+  const reauthorized = account(old.uid, "fixture-late-revoked-new-access", "fixture-late-revoked-new-refresh", Date.now() + 3600_000)
   let stored = old
   let started
   const refreshing = new Promise(resolve => { started = resolve })
@@ -311,7 +540,7 @@ test("host conditional auth.refresh write skips a changed account before hook an
   })
   const { client, maxDepth } = lockedClient(state)
   const plugin = await WorkBuddyAIAuthPlugin({ client })
-  const before = await hostRefresh(plugin, client, ai, state, { skipHook: true })
+  const before = await hostRefresh(plugin, client, ai, state, { original: old })
   assert.equal(calls, 0)
   assert.equal(before.fields, undefined)
   assert.equal(before.discarded, false)
@@ -353,7 +582,29 @@ test("host auth.refresh saves a normal rotation and can rotate the replacement t
   assert.equal(maxDepth(), 1)
 })
 
-test("a lock callback business error is preserved and marks only the current revoked session", async t => {
+test("loader lock callbacks preserve revocation and temporary failures", async t => {
+  const previous = _internal.settleMs
+  _internal.settleMs = []
+  t.after(() => { _internal.settleMs = previous })
+  for (const status of [401, 503]) {
+    const a = account(`callback-${status}`, `a-${status}`, `r-${status}`, Date.now() - 1)
+    const state = { value: a }
+    const { client, maxDepth } = lockedClient(state)
+    const paths = []
+    t.mock.method(globalThis, "fetch", async url => {
+      paths.push(new URL(url).pathname)
+      return status === 401 ? revoked(a.refresh) : new Response("invalid_grant", { status })
+    })
+    const plugin = await WorkBuddyAIAuthPlugin({ client })
+    const res = await chat(plugin, state)
+    assert.equal(res.status, status)
+    assert.equal(res.headers.get("X-Magpie-Sign-In"), status === 401 ? "expired" : "kept")
+    assert.deepEqual(paths, ["/v2/plugin/auth/token/refresh"])
+    assert.equal(maxDepth(), 1)
+  }
+})
+
+test("refresh hook preserves business errors and marks only the revoked session", async t => {
   const a = account("lock-business-revoked", "fixture-lock-business-access", "fixture-lock-business-refresh", Date.now() - 1)
   let calls = 0
   t.mock.method(globalThis, "fetch", async () => {
@@ -370,7 +621,7 @@ test("a lock callback business error is preserved and marks only the current rev
   assert.match(_internal.refusedSignIn(ai, a), /refresh token revoked/)
 })
 
-test("a lock callback transient error is preserved without signing out", async t => {
+test("refresh hook preserves transient errors without signing out", async t => {
   const a = account("lock-business-transient", "fixture-lock-transient-access", "fixture-lock-transient-refresh", Date.now() - 1)
   let calls = 0
   t.mock.method(globalThis, "fetch", async () => {
@@ -409,7 +660,7 @@ test("rate limits and network failures stay non-permanent and redact details", a
   assert.equal(_internal.refusedSignIn(ai, network), undefined)
 })
 
-test("domestic 12153 classification still receives device-token injection", async t => {
+test("domestic key requests classify 12153 without a device token", async t => {
   const a = account("domestic-classification", "fixture-access-cn", "fixture-refresh-cn")
   a.domain = "www.workbuddy.cn"
   const headers = []
