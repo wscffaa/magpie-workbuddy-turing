@@ -5,7 +5,7 @@
     <img src=".github/assets/hero-light.svg" alt="magpie-workbuddy-turing 图标与标语" width="600" />
   </picture>
 
-  <p><strong>在 macOS 与 Linux（x86_64 / WSL2）上调用官方图灵盾模块补齐 <code>X-Device-Token</code>，解决 12 月 25 日后 Magpie 国内版 WorkBuddy 频繁报 401 / 12153 掉登录的问题。</strong></p>
+  <p><strong>在 macOS、Windows x64（实验性）、Linux、WSL2 和 Docker 上用 Magpie 接入 WorkBuddy 国内版个人账号。</strong>国际版 <code>workbuddy-ai</code>、企业版和 iOA 账号沿用各自的认证方式。</p>
 
   <p>
     <a href="https://github.com/wscffaa/magpie-workbuddy-turing/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/wscffaa/magpie-workbuddy-turing/ci.yml?style=flat-square&label=CI" alt="CI status" /></a>
@@ -26,11 +26,11 @@
   </p>
 
   <p>
+    <a href="#国内版官方限免模型时间表与活动更新说明">限免时间表</a> ·
     <a href="#12-月-25-日腾讯图灵盾风控变动分析">12.25 图灵盾分析</a> ·
     <a href="#快速安装">快速安装</a> ·
     <a href="#agent-skill-与一键发给-ai-安装">Agent Skill</a> ·
     <a href="#这个插件改了什么">改动说明</a> ·
-    <a href="#国内版官方限免模型时间表与活动更新说明">限免时间表</a> ·
     <a href="#faq">FAQ</a> ·
     <a href="SAFETY.md">安全说明</a> ·
     <a href="SECURITY.md">漏洞反馈</a> ·
@@ -40,6 +40,24 @@
     <a href="README.md">English</a> | <strong>中文</strong>
   </p>
 </div>
+
+<a id="workbuddy-cn-limited-time-free-schedule--billing-aliases" name="workbuddy-cn-limited-time-free-schedule--billing-aliases"></a><a id="国内版官方限免模型时间表与活动更新说明" name="国内版官方限免模型时间表与活动更新说明"></a>
+
+## 腾讯 WorkBuddy 国内版新年限免模型接入速览
+
+腾讯 WorkBuddy 国内版在下表所列时段对 **DeepSeek-V4.1-Flash**、**GLM-5.3-Flash** 和 **Hy4.1-Flash** 提供 0 积分推理。按[安装说明](#install)配置 macOS、Windows x64（实验性）、Linux、WSL2 或 Docker 后，`magpie-workbuddy-turing`（`v0.2.92-turing.6+`）附上官方 SDK 签发的 `X-Device-Token`，防止因缺少令牌而报 `401` / `12153` 掉登录（本地签发或从挂载文件读取，取不到时拦截请求并返回 `503 turing_token_unavailable`），默认将已知的 `-free` / `-paid` 计费别名改回请求的模型 ID（转发前发现换成其他模型则返回 `503 model_swapped`）。
+
+目录费率和上游响应 ID 来自 2026 年 12 月 31 日的国内版 `/v3/config` 快照及聊天响应。当时 Hy4.1-Flash 已开始限免。
+
+| 模型 | Magpie 模型 ID（免费 / 付费） | 目录费率（免费 / 付费） | 上游 `model`（免费 / 付费） | 官方国内版限免时间（UTC+8） |
+| --- | --- | ---: | --- | --- |
+| **DeepSeek-V4.1-Flash** | `workbuddy/deepseek-v4.1-flash` / `workbuddy/deepseek-v4.1-flash-paid` | 0 / 0.11 | `deepseek-v4.1-flash-free` / `deepseek-v4.1-flash` | **2026-12-31 至 2027-01-14** |
+| **GLM-5.3-Flash** | `workbuddy/glm-5.3-flash` / `workbuddy/glm-5.3-flash-paid` | 0 / 0.08 | `glm-5.3-flash-free` / `glm-5.3-flash` | **2026-12-31 至 2027-01-14** |
+| **Hy4.1-Flash** | `workbuddy/hy4.1-flash` / `workbuddy/hy4.1-flash-paid` | 0 / 0.03 | `hy4.1-flash-free` / `hy4.1-flash` | **2026-12-31 至 2027-01-31** |
+
+- **交给 AI 安装。**运行 `npx skills add wscffaa/magpie-workbuddy-turing`，或[复制安装指令给 AI](#copy-to-agent)。在官方桌面端退出同一国内版账号。退出 Magpie 后，在插件检出目录运行 `npm run configure-magpie`，设置 `routing: order`、2 个并发会话和至少 30 分钟的额度刷新间隔。
+- **活动更新。**腾讯开始、轮换或结束活动，或变更计费 ID 时，在现有发布版本检出目录运行 `git pull --ff-only`，再运行 `bash install.sh`（Windows 用 `.\install.ps1`）同步已验证的映射。
+- **扣费和额度。**`-paid` 请求和常规额度模型按目录费率计费。活动适用范围、每日额度和实际扣费以 WorkBuddy 为准。[12 月 31 日活动报道](https://www.ithome.com/1/050/193.htm)、[腾讯混元 Hy4.1 Flash 发布说明](https://developer.cloud.tencent.com/article/2820650?policyId=1004)。
 
 ---
 
@@ -95,23 +113,8 @@
 | **国际版保持原样** | 国际版 `workbuddy-ai` 和 API Key 模式直接跳过这段逻辑；如果检测到 SDK 不是 `domestic` 国内版也会直接停用，两边能在同一个插件里一起用 |
 | **内存缓存 4 分钟** | 拿到的设备 token 只在内存里缓存 4 分钟（最多不超过 5 分钟，不长期落盘，并发请求只取一次），子进程带超时保护 |
 | **跟进官方 `0.2.92`** | 已同步官方 `0.2.92` 对复杂工具参数 `$ref` 递归展开的限流修复，避免畸形工具定义卡住插件进程 |
-| **响应模型一致性检查** | 国内版 `workbuddy` 默认将 DeepSeek V4.1 Flash、GLM-5.3 Flash 和 Hy4.1 Flash 的已知计费 ID 改回请求 ID。遇到其他不一致时，转发前返回 `503 model_swapped`，转发中则中止流。将 `allow_free_alias` 设为 `false` 可要求 ID 完全一致。 |
+| **响应模型一致性检查** | 见[限免时间表与计费别名](#workbuddy-cn-limited-time-free-schedule--billing-aliases)。遇到未知的不一致时，转发前返回 `503 model_swapped`，转发中则中止流。将 `allow_free_alias` 设为 `false` 可要求 ID 完全一致。 |
 | **不分发闭源二进制** | 仓库只放源码（CI 拦截 `.node` 文件入库）。macOS 和 Windows 复用本机 SDK，WSL2 复用宿主机 SDK，独立 Linux 在本机下载并校验 SDK |
-
-## 国内版官方限免模型时间表与活动更新说明
-
-下表按 2026 年 12 月 31 日公布的新年活动列出日期。费率和响应 ID 来自当天国内版模型目录和聊天请求的实测。
-
-| 模型 | 请求 ID（免费 / 付费） | 目录费率（免费 / 付费） | 上游 `model`（免费 / 付费） | 官方国内版限免时间 | `0.2.92-turing.6+` 默认行为 |
-| --- | --- | ---: | --- | --- | --- |
-| **DeepSeek-V4.1-Flash** | `deepseek-v4.1-flash` / `deepseek-v4.1-flash-paid` | 0 / 0.11 | `deepseek-v4.1-flash-free` / `deepseek-v4.1-flash` | **2026-12-31 至 2027-01-14** | 接受表中对应的回复，并改回请求 ID |
-| **GLM-5.3-Flash** | `glm-5.3-flash` / `glm-5.3-flash-paid` | 0 / 0.08 | `glm-5.3-flash-free` / `glm-5.3-flash` | **2026-12-31 至 2027-01-14** | 接受表中对应的回复，并改回请求 ID |
-| **Hy4.1-Flash** | `hy4.1-flash` / `hy4.1-flash-paid` | 0 / 0.03 | `hy4.1-flash-free` / `hy4.1-flash` | **2026-12-31 至 2027-01-31** | 接受表中对应的回复，并改回请求 ID |
-
-> [!IMPORTANT]
-> **限免活动变动时请更新插件。** 活动开始、轮换或结束时，国内版上游可能调整响应 ID。本次免费请求返回 `-free`，`-paid` 请求返回模型基名。为防止上游静默切换到其他模型，插件转发前遇到未知响应 ID 会返回 `503 model_swapped`。WorkBuddy 登录失效会出现 `401` 或 `12153` 等错误。已有发布版本检出目录可运行 `git pull --ff-only && bash install.sh` 更新。Windows 拉取后运行 `install.ps1`，也可通过随附的 [Agent Skill](#agent-skill-与一键发给-ai-安装) 更新。
-
-新年活动发布时，Hy4.1 Flash 的限免已经开始。适用范围、每日额度和实际扣费以 WorkBuddy 为准。[12 月 31 日活动报道](https://www.ithome.com/1/050/193.htm)、[腾讯混元 Hy4.1 Flash 发布说明](https://developer.cloud.tencent.com/article/2820650?policyId=1004)。
 
 ## 工作原理
 
@@ -124,6 +127,8 @@
 </div>
 
 在 Linux 上，WSL2 直接调用宿主机的 Windows SDK，纯 `x86_64` 通过 Wine 调用校验过的 SDK，`arm64` 或容器可以挂载由授权服务提供的设备令牌文件。
+
+<a id="install" name="install"></a>
 
 ## 快速安装
 
@@ -186,6 +191,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 magpie plugin off @magpie-community/opencode-workbuddy-auth
 ```
 
+<a id="copy-to-agent" name="copy-to-agent"></a>
+
 ## Agent Skill 与一键发给 AI 安装
 
 用 Skills CLI 安装[跨平台技能](skills/magpie-workbuddy-turing/SKILL.md)，或在 Claude Code 中添加 marketplace。
@@ -204,14 +211,14 @@ npx skills add wscffaa/magpie-workbuddy-turing
 /plugin install magpie-workbuddy-turing --marketplace wscffaa/magpie-workbuddy-turing
 ```
 
-也可以直接把下面的提示词发给编码 Agent，请它按本机平台安装并验证。
+也可以把下面的提示词发给编码助手，让它按本机平台安装并验证。需要中文回复时，在末尾加上 `请用简体中文报告结果。`。
 
 ```text
-请把 wscffaa/magpie-workbuddy-turing 安装到 Magpie。先确认系统平台、Node.js 20+ 和目标 Magpie 实例。
-1. macOS：确认 /Applications/WorkBuddy.app 是国内版，且 clang 可用。WSL2：确认 Windows 宿主机已安装国内版 WorkBuddy 和 node.exe，并把仓库克隆到 /mnt/c 下。独立 Linux x86_64：检查 wine64、7z、curl、unzip 和 python3。这三种环境都运行 bash install.sh。
-2. 原生 Windows x64：使用国内版 WorkBuddy 和 x64 Node.js，运行 install.ps1，报告 SDK 或目录联接错误。Linux arm64 或容器：把 WORKBUDDY_DEVICE_TOKEN_FILE 指向只读挂载的 SDK 签发令牌文件，文件不得超过 64 KiB，再在 Provider 检出目录运行 bash install.sh。
-3. 在同一个 Magpie 实例停用 @magpie-community/opencode-workbuddy-auth 和 magpie-workbuddy-plus。在 WorkBuddy.app 内退出 Magpie 使用的账号。运行 npm run configure-magpie -- --dry-run 预览，退出 Magpie 后运行 npm run configure-magpie 应用。
-4. 运行 npm test 和 npm run test:live，用中文报告通过状态和耗时。输出中不要包含账号令牌或设备令牌。
+Install wscffaa/magpie-workbuddy-turing in Magpie. Check the platform, Node.js 20+, and which Magpie instance will be changed.
+1. macOS uses WorkBuddy CN in /Applications/WorkBuddy.app and clang. WSL2 uses WorkBuddy CN and node.exe on the Windows host, with the checkout under /mnt/c. Standalone Linux x86_64 uses wine64, 7z, curl, unzip, and python3. Run bash install.sh on these platforms.
+2. Native Windows x64 uses WorkBuddy CN and x64 Node.js. Run install.ps1 and report any SDK or junction errors. On Linux arm64 or in a container, point WORKBUDDY_DEVICE_TOKEN_FILE at a read-only mount with an authorized SDK-issued token file of at most 64 KiB, then run bash install.sh from the provider checkout.
+3. Disable @magpie-community/opencode-workbuddy-auth and magpie-workbuddy-plus in that Magpie instance. Sign out inside WorkBuddy.app for accounts used in Magpie. Preview with npm run configure-magpie -- --dry-run and apply with npm run configure-magpie after quitting Magpie.
+4. Run npm test and npm run test:live. Report the pass status and timings. Keep account and device tokens out of the output.
 ```
 
 ## 日常防掉线设置建议
