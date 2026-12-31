@@ -651,6 +651,63 @@ function agedTurn(site, key) {
 const renewing = new Map()
 const renewed = new Map()
 
+// A refresh started for one authorization must never write or return its
+// answer after that authorization was signed out, signed in again, or
+// replaced by another account. The host lock lets us read the current
+// account again without taking a second file lock. A host without a lock is
+// handled by the existing fail-closed path in inLock.
+class StaleRenewalError extends Error {
+  constructor(current) {
+    super("WorkBuddy authorization changed while it was renewing")
+    this.name = "StaleRenewalError"
+    this.current = current
+  }
+}
+
+function sameAuthorization(expected, current) {
+  if (!expected || !current || expected.type !== "oauth" || current.type !== "oauth") return false
+  for (const key of ["access", "refresh"]) if (expected[key] !== current[key]) return false
+  for (const key of ["source", "uid", "enterpriseId", "domain"]) {
+    const a = String(expected[key] ?? "").trim()
+    const b = String(current[key] ?? "").trim()
+    if (a && b && a !== b) return false
+  }
+  return true
+}
+
+async function lockedAuthorization(client, site) {
+  const lock = client?.auth?.lock
+  if (typeof lock !== "function") return { available: false }
+  let ran = false
+  let current
+  try {
+    await lock.call(client.auth, { path: { id: site.id } }, (stored) => {
+      ran = true
+      current = stored
+    })
+  } catch {
+    return { available: false }
+  }
+  return { available: ran, current }
+}
+
+// getAuth is the host's current account read. A changed account may be the
+// result of a re-login, account switch, or sign-out while refresh was waiting.
+// The old result is usable only when the store still has the old authorization
+// or has the exact authorization returned by this refresh.
+async function changedAuthorization(getAuth, before, after) {
+  if (typeof getAuth !== "function") return null
+  let current
+  try {
+    current = await getAuth()
+  } catch {
+    throw new StaleRenewalError()
+  }
+  if (!current || current.type !== "oauth") throw new StaleRenewalError(current)
+  if (sameAuthorization(before, current) || sameAuthorization(after, current)) return null
+  return current
+}
+
 // refusedRefresh is each authorization's refresh token WorkBuddy turned away
 // (refreshRefused), keyed by the hashed authorization identity and token, with the error it gave and,
 // once a request's 401 led to it (reissued) or the refusal itself said the
@@ -874,13 +931,14 @@ function renew(site, a, save, client, said) {
   const failures = failed.get(stateKey)?.n ?? 0
   // the spend is shared (renewing) only once the lock is held: magpie's
   // own renewal, holding it, then never waits on one waiting for it
-  return inLock(client, site, async (stored) => {
+  return inLock(client, site, async (stored, locked) => {
+    if (locked && !stored) throw new StaleRenewalError()
     // stored holds a token this host spent itself when its save failed
     // (unsavedSignIns): a is newer then, and stored isn't taken
     const spentHere = (r) => unsavedSignIns.has(site.id + "\n" + r) || renewed.has(site.id + "\n" + r)
-    if (stored?.type === "oauth" && stored.access && stored.refresh && stored.refresh !== a.refresh && !spentHere(stored.refresh)) {
+    if (locked && !sameAuthorization(a, stored) && !spentHere(stored.refresh)) {
       renewalSaid(site, said, `the ${site.name} sign-in saved since was taken, nothing was spent`, a)
-      return merged(a, stored)
+      return stored
     }
     const done = renewed.get(key)
     if (done && Date.now() - done.at < KEEP_RENEWED_MS) return merged(a, done.next)
@@ -888,7 +946,21 @@ function renew(site, a, save, client, said) {
     // Six requests at once each spent the refused token again in turn.
     const now = failed.get(stateKey)
     if (now && now.n !== failures) throw saidAgain(now.e, { shared: true })
-    return merged(a, await spend(site, a, save, key, said))
+    let next
+    try {
+      next = await spend(site, a, save, key, said)
+    } catch (error) {
+      if (locked) {
+        const current = await lockedAuthorization(client, site)
+        if (current.available && !sameAuthorization(a, current.current)) throw new StaleRenewalError(current.current)
+      }
+      throw error
+    }
+    if (!save) {
+      const current = await lockedAuthorization(client, site)
+      if (current.available && !sameAuthorization(a, current.current)) throw new StaleRenewalError(current.current)
+    }
+    return merged(a, next)
   })
 }
 
@@ -922,13 +994,14 @@ function spend(site, a, save, key, said) {
       unsure.delete(stateKey)
       if (!got?.accessToken) throw Object.assign(new Error("WorkBuddy gave no refreshed token"), { bare: true })
       const next = merge(a, got)
-      renewed.set(key, { next, at: Date.now() })
-      answered(site, a, "a renewal")
-      renewalSaid(site, said, `renewed the ${site.name} sign-in: ${next.access === a.access ? "the same" : "a new"} access token, ${next.refresh === a.refresh ? "the same" : "a new"} refresh token`, a)
       // saved only when WorkBuddy gave another token: a refresh that hands
       // back the same one changes nothing worth a save, and a save in a
       // models listing has magpie read every sign-in again (plugins#1670)
-      if (renewedTokens(a, next)) await save?.(next)
+      const saved = renewedTokens(a, next) ? await save?.(next) : undefined
+      if (saved?.stale) throw new StaleRenewalError(saved.current)
+      renewed.set(key, { next, at: Date.now() })
+      answered(site, a, "a renewal")
+      renewalSaid(site, said, `renewed the ${site.name} sign-in: ${next.access === a.access ? "the same" : "a new"} access token, ${next.refresh === a.refresh ? "the same" : "a new"} refresh token`, a)
       return next
     })().finally(() => renewing.delete(key))
     renewing.set(key, r)
@@ -1028,15 +1101,29 @@ function renewalSaid(site, said, what, a, level = "info", near = "") {
 // access token goes on, and renewal is tried again later.
 async function inLock(client, site, fn) {
   const lock = client?.auth?.lock
-  if (typeof lock !== "function") return fn(undefined)
+  if (typeof lock !== "function") return fn(undefined, false)
   let ran = false
   let out
+  let callbackError
+  let callbackCount = 0
   try {
     await lock.call(client.auth, { path: { id: site.id } }, async (stored) => {
+      if (++callbackCount > 1) {
+        const error = new WBError(`${site.name}: renewal lock callback repeated`, "auth_lock_callback_repeated", 503, "renewal lock callback repeated", "lock_unavailable")
+        callbackError ??= error
+        throw error
+      }
       ran = true
-      out = await fn(stored)
+      try {
+        out = await fn(stored, true)
+      } catch (error) {
+        callbackError = error
+        throw error
+      }
     })
-  } catch {
+  } catch (error) {
+    if (callbackError) throw callbackError
+    if (ran) throw new WBError(`${site.name}: renewal lock release failed`, "auth_lock_release_failed", 503, "renewal lock release failed", "lock_unavailable")
     throw new WBError(`${site.name}: renewal lock unavailable`, "auth_lock_unavailable", 503, "renewal lock unavailable", "lock_unavailable")
   }
   if (!ran) throw new WBError(`${site.name}: renewal lock unavailable`, "auth_lock_unavailable", 503, "renewal lock unavailable", "lock_unavailable")
@@ -1068,15 +1155,20 @@ const unsavedSignIns = new Map()
 // spent the refresh token it replaces, so one that never reaches the store
 // is refused at the next renewal and the account signed out (plugins#1909).
 // One that fails is said in magpie's log and kept by spent, the refresh
-// token it replaced. true when saved, false when not.
-async function saveRenewed(site, client, next, spent) {
+// token it replaced. The result distinguishes a stale authorization from a save failure so an old response cannot be returned after a re-login.
+async function saveRenewed(site, client, next, spent, expected) {
   if (typeof client?.auth?.set !== "function") return undefined
   let why
   for (let i = 0; i < 3; i++) {
     if (i) await sleep(100 * i)
+    if (expected) {
+      const current = await lockedAuthorization(client, site)
+      if (!current.available) return { saved: false, stale: true }
+      if (!sameAuthorization(expected, current.current)) return { saved: false, stale: true, current: current.current }
+    }
     try {
       await client.auth.set({ path: { id: site.id }, body: next })
-      return true
+      return { saved: true }
     } catch (e) {
       why = e
     }
@@ -1088,7 +1180,7 @@ async function saveRenewed(site, client, next, spent) {
     unsavedSignIns.set(site.id + "\n" + spent, next)
     if (unsavedSignIns.size > 32) unsavedSignIns.delete(unsavedSignIns.keys().next().value)
   }
-  return false
+  return { saved: false }
 }
 
 // unsavedFor is the newest renewal not saved made from a, the stored
@@ -1141,8 +1233,14 @@ async function fresh(site, client, a, getAuth) {
   // still holding the token it spent
   const unsaved = client && a?.source !== "desktop" ? unsavedFor(site, a) : undefined
   if (unsaved) {
+    const stored = a
     a = merged(a, unsaved.next)
-    if (await saveRenewed(site, client, a)) for (const k of unsaved.keys) unsavedSignIns.delete(k)
+    const saved = await saveRenewed(site, client, a, undefined, stored)
+    if (saved?.stale) {
+      if (saved.current) return await fresh(site, client, saved.current, getAuth)
+      throw new StaleRenewalError()
+    }
+    if (saved?.saved) for (const k of unsaved.keys) unsavedSignIns.delete(k)
   }
   const early = !stale(a)
   const key = aheadKey(site, a)
@@ -1167,7 +1265,9 @@ async function fresh(site, client, a, getAuth) {
   }
   try {
     const why = !early ? "near its end" : aged(a) ? "a day old" : "ahead of its end"
-    const next = await renew(site, a, (next) => saveRenewed(site, client, next, a.refresh), client, { client, why })
+    const next = await renew(site, a, (next) => saveRenewed(site, client, next, a.refresh, a), client, { client, why })
+    const changed = await changedAuthorization(getAuth, a, next)
+    if (changed) return await fresh(site, client, changed, getAuth)
     // an ahead renewal that gave the same access token back renewed
     // nothing: it is held as a failed one is, so the next use (a listing
     // of models, a request) doesn't ask WorkBuddy again at once
@@ -1176,6 +1276,11 @@ async function fresh(site, client, a, getAuth) {
     return next
   } catch (e) {
     if (e instanceof TuringTokenUnavailableError) throw e
+    if (e instanceof StaleRenewalError) {
+      const current = e.current ?? await savedElsewhere(getAuth, [a.access], true)
+      if (current?.type === "oauth") return await fresh(site, client, current, getAuth)
+      throw e
+    }
     if (signInGone(e) && a.source !== "desktop") {
       // WorkBuddy's word that the sign-in can't come back. Without a lock
       // another process may have spent the same refresh token and be
@@ -1260,9 +1365,10 @@ async function refreshed(site, auth, client) {
     const a = next ?? auth
     if (!refreshable(a)) throw new Error("this WorkBuddy account is signed out; sign in again")
     try {
-      next = await renew(site, a, undefined, undefined, { client, why: "magpie's own renewal near its end" })
+      next = await renew(site, a, undefined, client, { client, why: "magpie's own renewal near its end" })
     } catch (e) {
       if (e instanceof TuringTokenUnavailableError) throw e
+      if (e instanceof StaleRenewalError) return undefined
       if (refreshRefused(e)) refusedOnce(site, a, e)
       if (signInGone(e) && e?.known) throw Object.assign(new Error(`WorkBuddy token refresh: ${unsentWhy(refusedWhy(e), refusedRefresh.get(refusedKey(site, a))?.at ?? e.heldAt)}`), { signIn: "expired" })
       if (signInGone(e)) throw Object.assign(new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`), { signIn: "expired" })
@@ -4989,10 +5095,16 @@ async function reissued(site, client, getAuth, a, began, asked) {
   if (held) return anewSaid(held)
   const said = { client, why: `${asked} was refused (401)` }
   try {
-    const next = await renew(site, a, (n) => saveRenewed(site, client, n, a.refresh), client, said)
+    const next = await renew(site, a, (n) => saveRenewed(site, client, n, a.refresh, a), client, said)
+    const changed = await changedAuthorization(getAuth, a, next)
+    if (changed) return { a: changed }
     return next.access !== a.access ? { a: next } : { why: "renewing it gave the same token", kind: "unknown" }
   } catch (e) {
     if (e instanceof TuringTokenUnavailableError) throw e
+    if (e instanceof StaleRenewalError) {
+      const current = e.current ?? await newer(true)
+      return current?.type === "oauth" ? { a: current } : { why: "authorization changed while it was renewing", kind: "unknown" }
+    }
     if (refreshRefused(e)) {
       // spent by someone else, who saved what it gave, or is saving it;
       // one refused before has been waited for already

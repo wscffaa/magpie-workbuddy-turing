@@ -88,6 +88,203 @@ test("lock callback that never runs does not spend the refresh token", async t =
   assert.equal(calls.includes("/v2/plugin/auth/token/refresh"), false)
 })
 
+test("a late refresh cannot overwrite a reauthorized account or return its old token", async t => {
+  let stored = account("stale-old", "fixture-old-access", "fixture-old-refresh", Date.now() - 1)
+  const reauthorized = account("stale-new", "fixture-new-access", "fixture-new-refresh", Date.now() + 3600_000)
+  const refreshReplies = [
+    { accessToken: "fixture-old-renewed-access", refreshToken: "fixture-old-renewed-refresh", expiresIn: 3600 },
+    { accessToken: "fixture-new-access-2", refreshToken: "fixture-new-refresh-2", expiresIn: 3600 },
+    { accessToken: "fixture-new-access-3", refreshToken: "fixture-new-refresh-3", expiresIn: 3600 },
+  ]
+  const refreshTokens = []
+  let started
+  const refreshing = new Promise(resolve => { started = resolve })
+  let release
+  const held = new Promise(resolve => { release = resolve })
+  let first = true
+  const saves = []
+  t.mock.method(globalThis, "fetch", async (url, init = {}) => {
+    const path = new URL(url).pathname
+    if (path === "/v2/plugin/auth/token/refresh") {
+      refreshTokens.push(new Headers(init.headers).get("X-Refresh-Token"))
+      if (first) {
+        first = false
+        started()
+        await held
+      }
+      return Response.json({ data: refreshReplies.shift() })
+    }
+    return new Response("ok", { status: 200 })
+  })
+  const client = {
+    auth: {
+      lock: async (_opts, fn) => fn(stored),
+      set: async ({ body }) => {
+        saves.push(body)
+        stored = body
+        return { data: true }
+      },
+    },
+  }
+  const plugin = await WorkBuddyAIAuthPlugin({ client })
+  const loader = await plugin.auth.loader(async () => stored)
+  const request = loader.fetch(ai.endpoint + "/v2/chat/completions", {
+    method: "POST",
+    body: JSON.stringify({ model: "fixture-model", messages: [{ role: "user", content: "fixture" }] }),
+  })
+  await refreshing
+  stored = reauthorized
+  release()
+  const response = await request
+
+  assert.equal(response.status, 200)
+  assert.equal(stored.access, reauthorized.access)
+  assert.equal(stored.refresh, reauthorized.refresh)
+  assert.equal(saves.length, 0)
+  assert.deepEqual(refreshTokens, ["fixture-old-refresh"])
+
+  const second = await plugin.auth.refresh({ ...stored, expires: Date.now() - 1 })
+  stored = { ...stored, ...second, expires: Date.now() - 1 }
+  const third = await plugin.auth.refresh(stored)
+  assert.equal(second.access, "fixture-new-access-2")
+  assert.equal(third.access, "fixture-new-access-3")
+  assert.equal(stored.access, "fixture-new-access-2")
+  assert.deepEqual(refreshTokens, ["fixture-old-refresh", "fixture-new-refresh", "fixture-new-refresh-2"])
+  assert.doesNotMatch(JSON.stringify({ second, third }), /fixture-old-(access|refresh)/)
+})
+
+test("a late revoked response does not mark the reauthorized session", async t => {
+  const old = account("late-revoked-old", "fixture-late-revoked-old-access", "fixture-late-revoked-old-refresh", Date.now() - 1)
+  const reauthorized = account("late-revoked-new", "fixture-late-revoked-new-access", "fixture-late-revoked-new-refresh", Date.now() + 3600_000)
+  let stored = old
+  let started
+  const refreshing = new Promise(resolve => { started = resolve })
+  let release
+  const held = new Promise(resolve => { release = resolve })
+  t.mock.method(globalThis, "fetch", async url => {
+    const path = new URL(url).pathname
+    if (path === "/v2/plugin/auth/token/refresh") {
+      started()
+      await held
+      return revoked(old.refresh)
+    }
+    return new Response("ok", { status: 200 })
+  })
+  const plugin = await WorkBuddyAIAuthPlugin({ client: { auth: { lock: async (_opts, fn) => fn(stored) } } })
+  const loader = await plugin.auth.loader(async () => stored)
+  const request = loader.fetch(ai.endpoint + "/v2/chat/completions", {
+    method: "POST",
+    body: JSON.stringify({ model: "fixture-model", messages: [{ role: "user", content: "fixture" }] }),
+  })
+  await refreshing
+  stored = reauthorized
+  release()
+  assert.equal((await request).status, 200)
+  assert.equal(_internal.refusedSignIn(ai, old), undefined)
+  assert.equal(_internal.refusedSignIn(ai, reauthorized), undefined)
+})
+
+test("auth.refresh returns no old fields when success arrives after reauth, logout, or account switch", async t => {
+  for (const mode of ["reauth", "logout", "switch"]) {
+    await t.test(mode, async sub => {
+      const old = account(`refresh-success-old-${mode}`, `fixture-success-old-access-${mode}`, `fixture-success-old-refresh-${mode}`, Date.now() - 1)
+      const replacement = account(`refresh-success-new-${mode}`, `fixture-success-new-access-${mode}`, `fixture-success-new-refresh-${mode}`, Date.now() + 3600_000)
+      let stored = old
+      let started
+      const refreshing = new Promise(resolve => { started = resolve })
+      let release
+      const held = new Promise(resolve => { release = resolve })
+      sub.mock.method(globalThis, "fetch", async url => {
+        if (new URL(url).pathname === "/v2/plugin/auth/token/refresh") {
+          started()
+          await held
+          return Response.json({ data: { accessToken: `fixture-success-late-access-${mode}`, refreshToken: `fixture-success-late-refresh-${mode}`, expiresIn: 3600 } })
+        }
+        return new Response("ok", { status: 200 })
+      })
+      const plugin = await WorkBuddyAIAuthPlugin({ client: { auth: { lock: async (_opts, fn) => fn(stored) } } })
+      const refreshingResult = plugin.auth.refresh(old)
+      await started
+      stored = mode === "logout" ? undefined : replacement
+      release()
+      const fields = await refreshingResult
+      if (fields) stored = { ...stored, ...fields }
+      assert.equal(fields, undefined)
+      if (mode === "logout") assert.equal(stored, undefined)
+      else assert.equal(stored.refresh, replacement.refresh)
+      assert.equal(_internal.refusedSignIn(ai, old), undefined)
+    })
+  }
+})
+
+test("auth.refresh returns no old fields when revocation arrives after reauth, logout, or account switch", async t => {
+  for (const mode of ["reauth", "logout", "switch"]) {
+    await t.test(mode, async sub => {
+      const old = account(`refresh-revoked-old-${mode}`, `fixture-revoked-old-access-${mode}`, `fixture-revoked-old-refresh-${mode}`, Date.now() - 1)
+      const replacement = account(`refresh-revoked-new-${mode}`, `fixture-revoked-new-access-${mode}`, `fixture-revoked-new-refresh-${mode}`, Date.now() + 3600_000)
+      let stored = old
+      let started
+      const refreshing = new Promise(resolve => { started = resolve })
+      let release
+      const held = new Promise(resolve => { release = resolve })
+      sub.mock.method(globalThis, "fetch", async url => {
+        if (new URL(url).pathname === "/v2/plugin/auth/token/refresh") {
+          started()
+          await held
+          return revoked(old.refresh)
+        }
+        return new Response("ok", { status: 200 })
+      })
+      const plugin = await WorkBuddyAIAuthPlugin({ client: { auth: { lock: async (_opts, fn) => fn(stored) } } })
+      const refreshingResult = plugin.auth.refresh(old)
+      await started
+      stored = mode === "logout" ? undefined : replacement
+      release()
+      const fields = await refreshingResult
+      if (fields) stored = { ...stored, ...fields }
+      assert.equal(fields, undefined)
+      if (mode === "logout") assert.equal(stored, undefined)
+      else assert.equal(stored.refresh, replacement.refresh)
+      assert.equal(_internal.refusedSignIn(ai, old), undefined)
+      assert.equal(_internal.refusedSignIn(ai, replacement), undefined)
+    })
+  }
+})
+
+test("a lock callback business error is preserved and marks only the current revoked session", async t => {
+  const a = account("lock-business-revoked", "fixture-lock-business-access", "fixture-lock-business-refresh", Date.now() - 1)
+  let calls = 0
+  t.mock.method(globalThis, "fetch", async () => {
+    calls++
+    return revoked(a.refresh)
+  })
+  const plugin = await WorkBuddyAIAuthPlugin({ client: { auth: { lock: async (_opts, fn) => fn(a) } } })
+  await assert.rejects(plugin.auth.refresh(a), error => {
+    assert.equal(error.signIn, "expired")
+    assert.match(error.message, /refresh token revoked/)
+    return true
+  })
+  assert.equal(calls, 1)
+  assert.match(_internal.refusedSignIn(ai, a), /refresh token revoked/)
+})
+
+test("a lock callback transient error is preserved without signing out", async t => {
+  const a = account("lock-business-transient", "fixture-lock-transient-access", "fixture-lock-transient-refresh", Date.now() - 1)
+  let calls = 0
+  t.mock.method(globalThis, "fetch", async () => {
+    calls++
+    return new Response(JSON.stringify({ code: 500, msg: "upstream fixture" }), { status: 500 })
+  })
+  const plugin = await WorkBuddyAIAuthPlugin({ client: { auth: { lock: async (_opts, fn) => fn(a) } } })
+  await assert.rejects(plugin.auth.refresh(a), error => {
+    assert.match(error.message, /upstream service error/)
+    assert.equal(error.signIn, undefined)
+    return true
+  })
+  assert.equal(calls, 1)
+  assert.equal(_internal.refusedSignIn(ai, a), undefined)
+})
+
 test("rate limits and network failures stay non-permanent and redact details", async t => {
   const limited = account("rate-limit", "fixture-access-rate", "fixture-refresh-rate")
   t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({ code: 429, msg: "invalid_grant slow down fixture-refresh-rate" }), { status: 429 }))
