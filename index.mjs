@@ -398,12 +398,52 @@ function nativeOf(site, model) {
 // ---- WorkBuddy's API ------------------------------------------------------
 
 class WBError extends Error {
-  constructor(message, code, status, said) {
+  constructor(message, code, status, said, category = "upstream_error") {
     super(message)
     this.code = code
     this.status = status
     this.said = said // as magpie's built-in (wbCall) worded it
+    this.category = category
   }
+}
+
+// The vendor's body is untrusted. Keep only a stable error category and the
+// status/code needed for recovery. Credentials and vendor paths never leave
+// this boundary, including when the error is kept in refusedSignIn state.
+function errorCategory(status, code, text = "") {
+  const said = String(text ?? "").toLowerCase()
+  if (Number(status) === 429) return "rate_limited"
+  if (Number(status) >= 500) return "upstream_error"
+  if (/invalid_grant|revoked/.test(said)) return "refresh_revoked"
+  if (Number(code) === 12153) return "refresh_failed"
+  if (Number(status) === 401) return "unauthorized"
+  if (Number(status) >= 400) return "request_rejected"
+  return "upstream_error"
+}
+
+function categoryText(category) {
+  return {
+    refresh_revoked: "refresh token revoked",
+    refresh_failed: "refresh token failed",
+    unauthorized: "unauthorized",
+    rate_limited: "rate limited",
+    request_rejected: "request rejected",
+    upstream_error: "upstream service error",
+    network_error: "network error",
+  }[category] ?? "upstream service error"
+}
+
+function safeVendorError(site, status, code, text = "") {
+  const category = errorCategory(status, code, text)
+  const marker = category === "refresh_revoked" && /invalid_grant/i.test(String(text)) ? "invalid_grant: " : ""
+  const said = `${marker}${categoryText(category)}`
+  const message = `${site.name}: ${said} (HTTP ${status ?? "unknown"}${code ? `, code ${code}` : ""})`
+  return { category, said, message }
+}
+
+function safeNetworkError(site) {
+  const error = new WBError(`${site.name}: ${categoryText("network_error")}`, undefined, undefined, categoryText("network_error"), "network_error")
+  return error
 }
 
 // call makes a request of WorkBuddy's plugin API, which answers
@@ -431,13 +471,19 @@ async function call(site, method, path, headers = {}, body, signal = AbortSignal
     attached = await attachPersonalTuringToken(site, reqHeaders, scope, signal)
     signal?.throwIfAborted()
   }
-  const res = await fetch(site.endpoint + path, {
-    method,
-    headers: reqHeaders,
-    body: body === undefined ? undefined : JSON.stringify(body),
-    signal,
-    ...(attached ? { redirect: "error" } : {}),
-  })
+  let res
+  try {
+    res = await fetch(site.endpoint + path, {
+      method,
+      headers: reqHeaders,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
+      ...(attached ? { redirect: "error" } : {}),
+    })
+  } catch (error) {
+    if (signal?.aborted) throw error
+    throw safeNetworkError(site)
+  }
   const text = await res.text()
   let env = {}
   try {
@@ -445,11 +491,13 @@ async function call(site, method, path, headers = {}, body, signal = AbortSignal
   } catch {}
   const code = Number.parseInt(env.code, 10) || 0
   if (!res.ok) {
-    const why = env.msg || env.message || env.error?.message || text.slice(0, 200) || res.statusText
-    const said = code ? env.msg || `error ${code}` : env.msg || statusText(res.status)
-    throw new WBError(`${site.name}: ${why} (HTTP ${res.status}${env.code ? ", code " + env.code : ""})`, env.code, res.status, said)
+    const safe = safeVendorError(site, res.status, env.code, env.msg || env.message || env.error?.message || text)
+    throw new WBError(safe.message, env.code, res.status, safe.said, safe.category)
   }
-  if (env.code) throw new WBError(`${site.name}: ${env.msg || "error"} (${env.code})`, env.code, res.status, env.msg || `error ${code}`)
+  if (env.code) {
+    const safe = safeVendorError(site, res.status, env.code, env.msg || env.message || env.error?.message || "")
+    throw new WBError(safe.message, env.code, res.status, safe.said, safe.category)
+  }
   return env.data
 }
 
@@ -603,8 +651,8 @@ function agedTurn(site, key) {
 const renewing = new Map()
 const renewed = new Map()
 
-// refusedRefresh is each refresh token WorkBuddy turned away
-// (refreshRefused), by site and the token, with the error it gave and,
+// refusedRefresh is each authorization's refresh token WorkBuddy turned away
+// (refreshRefused), keyed by the hashed authorization identity and token, with the error it gave and,
 // once a request's 401 led to it (reissued) or the refusal itself said the
 // sign-in is gone (signInGone), the access token refused with it. A
 // revoked sign-in stays revoked: spent again, the refresh token is refused
@@ -616,12 +664,14 @@ const renewed = new Map()
 // that access token is answered as signed out unsent. A new sign-in has
 // other tokens, and isn't held by this.
 const refusedRefresh = new Map()
-const refusedKey = (site, refresh) => site.id + "\n" + refresh
-const refusedSaid = (e) => String(e?.said ?? e?.message ?? e).slice(0, 300)
+const credentialKey = (site, refresh) => site.id + "\n" + refresh
+const authorizationKey = (site, a) => site.id + "\n" + (invalidKey(a) || tokenDigest(a))
+const refusedKey = (site, a) => authorizationKey(site, a) + "\n" + a.refresh
+const refusedSaid = (e) => categoryText(e?.category || errorCategory(e?.status, e?.code, e?.said ?? e?.message))
 const refusedWhy = (e) => `it refused the refresh token too (${refusedSaid(e)})`
 function refusedOnce(site, a, e) {
   if (!a?.refresh) return
-  const k = refusedKey(site, a.refresh)
+  const k = refusedKey(site, a)
   const was = refusedRefresh.get(k)
   // when WorkBuddy first turned it away: a known refusal said again (renew's,
   // from this map or the state file) keeps the first one's time
@@ -672,7 +722,7 @@ function unsureWaiting(key) {
 
 // saidAgain is a refusal told to a renewal that asked nothing itself, with
 // what is known of it (of).
-const saidAgain = (e, of) => Object.assign(new WBError(e.message, e.code, e.status, e.said), { givenUp: e.givenUp }, of)
+const saidAgain = (e, of) => Object.assign(new WBError(e.message, e.code, e.status, e.said, e.category), { givenUp: e.givenUp }, of)
 
 // stampOf is ms as this computer's clock reads it, with its offset from
 // UTC: 2026-12-15 19:41:28 +08:00.
@@ -700,10 +750,13 @@ const unsentWhy = (why, at, givenUp) =>
 // undefined when not.
 function refusedSignIn(site, a) {
   if (!a?.refresh || !a.access || a.source === "desktop" || a.source === "key") return undefined
-  const r = refusedRefresh.get(refusedKey(site, a.refresh))
+  const r = refusedRefresh.get(refusedKey(site, a))
   if (r?.access === a.access) return unsentWhy(r.why, r.at, r.e?.givenUp)
   const kept = invalidAt(site, a)
-  if (kept) return unsentWhy(`it refused the refresh token too (${kept.reason || "WorkBuddy refused it"})`, kept.at)
+  if (kept) {
+    const safe = safeVendorError(site, 401, 12153, kept.reason)
+    return unsentWhy(`it refused the refresh token too (${safe.said})`, kept.at)
+  }
   return undefined
 }
 
@@ -798,15 +851,16 @@ function refreshable(a) {
 // said ({client, why}) is where the renewal is put in magpie's log, and
 // what it was made for (renewalSaid).
 function renew(site, a, save, client, said) {
-  const key = site.id + "\n" + a.refresh
-  const refused = refusedRefresh.get(key)
+  const key = credentialKey(site, a.refresh)
+  const stateKey = refusedKey(site, a)
+  const refused = refusedRefresh.get(refusedKey(site, a))
   if (refused) return Promise.reject(saidAgain(refused.e, { known: true, heldAt: refused.at, signIn: signInGone(refused.e) ? "expired" : undefined }))
   // a sign-in WorkBuddy said is gone before this process started: kept in
   // the state file, and not spent again
   const kept = invalidAt(site, a)
   if (kept) {
-    const why = kept.reason || "WorkBuddy refused this sign-in"
-    return Promise.reject(Object.assign(new WBError(`WorkBuddy: ${why}`, 12153, 401, why), { known: true, heldAt: kept.at, signIn: "expired" }))
+    const safe = safeVendorError(site, 401, 12153, kept.reason)
+    return Promise.reject(Object.assign(new WBError(`WorkBuddy: ${safe.said}`, 12153, 401, safe.said, safe.category), { known: true, heldAt: kept.at, signIn: "expired" }))
   }
   const done = renewed.get(key)
   if (done && Date.now() - done.at < KEEP_RENEWED_MS) return Promise.resolve(merged(a, done.next))
@@ -814,10 +868,10 @@ function renew(site, a, save, client, said) {
   if (r) return r.then((next) => merged(a, next))
   // refused a moment ago in words that don't say the sign-in is gone:
   // asked again after its wait
-  const waits = unsureWaiting(key)
+  const waits = unsureWaiting(stateKey)
   if (waits) return Promise.reject(saidAgain(waits.e, { held: true }))
   if (!client) return spend(site, a, save, key, said).then((next) => merged(a, next))
-  const failures = failed.get(key)?.n ?? 0
+  const failures = failed.get(stateKey)?.n ?? 0
   // the spend is shared (renewing) only once the lock is held: magpie's
   // own renewal, holding it, then never waits on one waiting for it
   return inLock(client, site, async (stored) => {
@@ -832,19 +886,20 @@ function renew(site, a, save, client, said) {
     if (done && Date.now() - done.at < KEEP_RENEWED_MS) return merged(a, done.next)
     // refused while this one waited for the lock: that is its answer too.
     // Six requests at once each spent the refused token again in turn.
-    const now = failed.get(key)
+    const now = failed.get(stateKey)
     if (now && now.n !== failures) throw saidAgain(now.e, { shared: true })
     return merged(a, await spend(site, a, save, key, said))
   })
 }
 
-// failed is WorkBuddy's last refusal of each refresh token, by site and the
-// token, counted (n), so a renewal that waited for the lock while another
-// was refused is told so.
+// failed is each authorization's last refusal of its refresh credential. The
+// in-flight request remains single-flight by credential, while refusal and
+// retry state stays isolated by uid/enterprise or token digest.
 const failed = new Map()
 
 // spend is renew's refresh of a, one at a time per refresh token.
 function spend(site, a, save, key, said) {
+  const stateKey = refusedKey(site, a)
   let r = renewing.get(key)
   if (!r) {
     r = (async () => {
@@ -859,12 +914,12 @@ function spend(site, a, save, key, said) {
         ...enterpriseHeaders(a),
       }, {}, undefined, a).catch((e) => {
         if (e instanceof WBError) {
-          noted(failed, key, { n: (failed.get(key)?.n ?? 0) + 1, e })
-          if (signInUnsure(e)) unsureRefused(key, e)
+          noted(failed, stateKey, { n: (failed.get(stateKey)?.n ?? 0) + 1, e })
+          if (signInUnsure(e)) unsureRefused(stateKey, e)
         }
         throw e
       })
-      unsure.delete(key)
+      unsure.delete(stateKey)
       if (!got?.accessToken) throw Object.assign(new Error("WorkBuddy gave no refreshed token"), { bare: true })
       const next = merge(a, got)
       renewed.set(key, { next, at: Date.now() })
@@ -976,11 +1031,16 @@ async function inLock(client, site, fn) {
   if (typeof lock !== "function") return fn(undefined)
   let ran = false
   let out
-  await lock.call(client.auth, { path: { id: site.id } }, async (stored) => {
-    ran = true
-    out = await fn(stored)
-  })
-  return ran ? out : fn(undefined)
+  try {
+    await lock.call(client.auth, { path: { id: site.id } }, async (stored) => {
+      ran = true
+      out = await fn(stored)
+    })
+  } catch {
+    throw new WBError(`${site.name}: renewal lock unavailable`, "auth_lock_unavailable", 503, "renewal lock unavailable", "lock_unavailable")
+  }
+  if (!ran) throw new WBError(`${site.name}: renewal lock unavailable`, "auth_lock_unavailable", 503, "renewal lock unavailable", "lock_unavailable")
+  return out
 }
 
 // renewedTokens is whether next, what a refresh of a gave, holds another
@@ -1099,7 +1159,7 @@ async function fresh(site, client, a, getAuth) {
   if (early && !ahead(a)) return a
   // (nor while one refused waits, or once it was given up: the access token
   // still works)
-  if (early && (aheadWaiting(key) || unsureWaiting(key) || refusedRefresh.get(key)?.e.givenUp)) return a
+  if (early && (aheadWaiting(key) || unsureWaiting(refusedKey(site, a)) || refusedRefresh.get(refusedKey(site, a))?.e.givenUp)) return a
   if (early && aged(a) && !agedTurn(site, key)) return a
   if (!refreshable(a)) {
     if (a.access) return a
@@ -1129,7 +1189,7 @@ async function fresh(site, client, a, getAuth) {
       refusedOnce(site, a, e)
       // a refusal known before (renew spent nothing) is no new word from
       // WorkBuddy: neither app.log nor the answer says it as one
-      if (e?.known || e?.shared) throw Object.assign(new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`), { signIn: "expired", known: true, why: unsentWhy(refusedWhy(e), refusedRefresh.get(refusedKey(site, a.refresh))?.at) })
+      if (e?.known || e?.shared) throw Object.assign(new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`), { signIn: "expired", known: true, why: unsentWhy(refusedWhy(e), refusedRefresh.get(refusedKey(site, a))?.at) })
       await goneSaid(site, client, e, early, a)
       throw Object.assign(new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`), { signIn: "expired", known: true, why: refusedWhy(e) })
     }
@@ -1204,7 +1264,7 @@ async function refreshed(site, auth, client) {
     } catch (e) {
       if (e instanceof TuringTokenUnavailableError) throw e
       if (refreshRefused(e)) refusedOnce(site, a, e)
-      if (signInGone(e) && e?.known) throw Object.assign(new Error(`WorkBuddy token refresh: ${unsentWhy(refusedWhy(e), refusedRefresh.get(refusedKey(site, a.refresh))?.at ?? e.heldAt)}`), { signIn: "expired" })
+      if (signInGone(e) && e?.known) throw Object.assign(new Error(`WorkBuddy token refresh: ${unsentWhy(refusedWhy(e), refusedRefresh.get(refusedKey(site, a))?.at ?? e.heldAt)}`), { signIn: "expired" })
       if (signInGone(e)) throw Object.assign(new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`), { signIn: "expired" })
       if (e?.bare) throw e
       throw new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`)
@@ -4941,7 +5001,7 @@ async function reissued(site, client, getAuth, a, began, asked) {
       // confirmed not saved by another process: record the refusal now
       const why = `it refused the refresh token too (${e.said ?? e.message})`
       refusedOnce(site, a, e)
-      const k = refusedKey(site, a.refresh)
+      const k = refusedKey(site, a)
       if (refusedRefresh.has(k)) refusedRefresh.set(k, { ...refusedRefresh.get(k), access: a.access, why })
       // the chat went and was refused now, but the refresh token's refusal
       // is the one known before: said with its time, not as a new one
@@ -5007,7 +5067,13 @@ function signedOut(site, a, why, expired, note) {
 // meter asks the billing API as magpie's built-in did, its errors said
 // the same: WorkBuddy's message, else its code, else the HTTP status.
 async function meter(site, a, path, body = {}) {
-  const res = await meterAsked(site, a, path, body)
+  let res
+  try {
+    res = await meterAsked(site, a, path, body)
+  } catch (error) {
+    if (error instanceof TuringTokenUnavailableError || error?.name === "AbortError" || error?.name === "TimeoutError") throw error
+    throw safeNetworkError(site)
+  }
   const raw = await res.text()
   let env = {}
   let parsed = true
@@ -5017,8 +5083,7 @@ async function meter(site, a, path, body = {}) {
     parsed = false
   }
   if (res.ok && !parsed) {
-    const unreadable = raw.trim().slice(0, 120) || "(empty)"
-    throw Object.assign(new Error(`unreadable reply ${unreadable}`), { status: res.status, code: 0, unreadable: true })
+    throw Object.assign(new Error(`${site.name}: upstream service error (unreadable response)`), { status: res.status, code: 0, unreadable: true, category: "upstream_error" })
   }
   const code = Number.parseInt(env.code, 10) || 0
   // the status, the code and whether the token itself was refused go with
@@ -5027,29 +5092,13 @@ async function meter(site, a, path, body = {}) {
   if (!res.ok) said.invalidToken = invalidToken(res)
   const err = (message) => Object.assign(new Error(message), said)
   if (!res.ok) {
-    // what the reply says when it has no msg: another message field of its
-    // JSON, else the first ~200 characters of a body that isn't JSON (an
-    // HTML page's tags dropped, whitespace collapsed), so a failed check-in's
-    // card and magpie's log say more than the status (plugins#2342). An
-    // empty body, or JSON with no message field, reads as before. A
-    // token-like run in the reply is masked.
-    const field = (v) => (typeof v === "string" && v.trim() ? v : "")
-    let more = field(env.message) || field(env.error?.message) || (parsed ? "" : raw.trim().slice(0, 16384))
-    more = (/^\s*</.test(more) ? more.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ") : more)
-      .replace(/\s+/g, " ")
-      .trim()
-    if (more) {
-      if (a?.access && String(a.access).length >= 8) more = more.split(String(a.access)).join("…")
-      more = more
-        .replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*/g, "…")
-        .replace(/\b(bearer)\s+[^\s"',;]+/gi, "$1 …")
-      if (more.length > 200) more = more.slice(0, 200).trimEnd() + "…"
-    }
-    if (code) throw err(env.msg || (more ? `error ${code}: ${more}` : `error ${code}`))
-    if (env.msg) throw err(env.msg)
-    throw err(more || statusText(res.status))
+    const safe = safeVendorError(site, res.status, env.code, env.msg || env.message || env.error?.message || raw)
+    throw Object.assign(err(safe.message), { category: safe.category })
   }
-  if (code) throw err(env.msg || `error ${code}`)
+  if (code) {
+    const safe = safeVendorError(site, res.status, env.code, env.msg || env.message || env.error?.message || "")
+    throw Object.assign(err(safe.message), { category: safe.category })
+  }
   return env.data ?? null
 }
 

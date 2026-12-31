@@ -42,7 +42,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node --test test/turing-unit.test.mjs test/served-guard.test.mjs test/windows.test.mjs test/skill-plugin.test.mjs test/configure-magpie.test.mjs",
+    "test": "node --test test/turing-unit.test.mjs test/served-guard.test.mjs test/revocation.test.mjs test/windows.test.mjs test/skill-plugin.test.mjs test/configure-magpie.test.mjs",
     "test:live": "node test/test-turing.mjs",
     "setup-shim": "node scripts/setup-shim.mjs",
     "configure-magpie": "node scripts/configure-magpie.mjs",
