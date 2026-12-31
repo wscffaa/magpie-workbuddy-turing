@@ -9,8 +9,8 @@ import sdkFiles from "./shim/sdk.cjs"
 
 const WORKER_PATH = fileURLToPath(new URL("./turing-worker.cjs", import.meta.url))
 const resolveEntry = createRequire(import.meta.url).resolve
-const REFRESH_INTERVAL_MS = 4 * 60 * 1000 // refresh at 4m (before ~5m upstream expiry)
-const TOKEN_MAX_AGE_MS = 5 * 60 * 1000    // never send a stale token older than 5m
+const REFRESH_INTERVAL_MS = 4 * 60 * 1000 // time in memory before looking up a token again
+const TOKEN_MAX_AGE_MS = 5 * 60 * 1000    // time in memory allowed if reacquisition fails
 const FAIL_BACKOFF_MS = 60 * 1000
 const STRUCTURAL_BACKOFF_MS = 10 * 60 * 1000
 const NATIVE_TIMEOUT_MS = 15_000
@@ -33,7 +33,7 @@ const DEFAULT_APP_SDK_DIR = join(
   "turing-sdk",
 )
 
-let cache = null // { token: string, fetchedAt: number, ms: number }
+let cache = null // { token, fetchedAt, ms, fileMtimeMs? }
 let lastError = null
 let nextRetryAt = 0
 let inFlight = null
@@ -103,7 +103,7 @@ function readBoundedFile(path, maxBytes) {
     let bytes = 0
     while (bytes <= maxBytes) {
       const count = readSync(fd, buffer, bytes, buffer.length - bytes, null)
-      if (!count) return buffer.toString("utf8", 0, bytes)
+      if (!count) return { content: buffer.toString("utf8", 0, bytes), mtimeMs: st.mtimeMs }
       bytes += count
     }
     return FILE_TOO_LARGE
@@ -120,9 +120,9 @@ function readTokenFile(filePath) {
   const p = String(filePath || "").trim()
   if (!p) return { token: "", error: "token-file-missing" }
   try {
-    const content = readBoundedFile(p, MAX_TOKEN_FILE_BYTES)
-    if (content === null || content === FILE_TOO_LARGE) return { token: "", error: "token-file-invalid-size" }
-    const raw = content.trim()
+    const file = readBoundedFile(p, MAX_TOKEN_FILE_BYTES)
+    if (file === null || file === FILE_TOO_LARGE) return { token: "", error: "token-file-invalid-size" }
+    const raw = file.content.trim()
     if (!raw) return { token: "", error: "token-file-empty" }
     let tok = raw
     if (raw.startsWith("{")) {
@@ -132,7 +132,7 @@ function readTokenFile(filePath) {
     if (!validDeviceToken(tok)) {
       return { token: "", error: "token-file-malformed" }
     }
-    return { token: tok, error: null }
+    return { token: tok, error: null, mtimeMs: file.mtimeMs }
   } catch (error) {
     return { token: "", error: error.code === "ENOENT" ? "token-file-missing" : "token-file-unreadable" }
   }
@@ -375,7 +375,10 @@ function spawnWorkerOnce(rt) {
 
     const readWorkerOutput = () => {
       if (!outFileLinux) return null
-      try { return readBoundedFile(outFileLinux, MAX_WORKER_STDOUT_BYTES) ?? "" } catch { return null }
+      try {
+        const file = readBoundedFile(outFileLinux, MAX_WORKER_STDOUT_BYTES)
+        return file === FILE_TOO_LARGE ? file : file?.content ?? ""
+      } catch { return null }
     }
     const finishWorkerOutput = (code, signal, outFileContent) => {
       if (outFileContent === FILE_TOO_LARGE) {
@@ -431,7 +434,7 @@ async function spawnWorker() {
   if (rt.mode === "file") {
     const res = readTokenFile(rt.sdkDir)
     if (res.token) {
-      cache = { token: res.token, fetchedAt: Date.now(), ms: 0 }
+      cache = { token: res.token, fetchedAt: Date.now(), ms: 0, fileMtimeMs: res.mtimeMs }
       lastError = null
       nextRetryAt = 0
       return res.token
@@ -532,6 +535,7 @@ export function getTuringStatus({ checkOnDisk = false } = {}) {
     cached: !!cache,
     length: cache ? cache.token.length : 0,
     ageMs: cache ? Date.now() - cache.fetchedAt : null,
+    fileMtimeMs: cache?.fileMtimeMs ?? null,
     lastMs: cache ? cache.ms : null,
     lastError,
     ...(checkOnDisk ? { onDiskError, readyOnDisk: !isDisabled && onDiskError === null } : {}),

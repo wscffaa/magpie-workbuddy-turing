@@ -273,7 +273,7 @@ Run `npm run test:live` from the provider checkout inside the container with the
 - **Windows SDK variant check failed?** Check `turing-sdk-variant.json` at the SDK root and under `build\Release`. Each file present must be valid JSON and specify `"variant": "domestic"`.
 - **Remove the shim?** Run `npm run uninstall-shim` from the project directory. On Windows the PowerShell script removes only recognized shim files and the SDK junction, preserving unrelated files and WorkBuddy itself. On macOS / Linux `bash scripts/uninstall-shim.sh` removes the entire shim directory.
 - **Run unit tests (no client needed):** `npm test`.
-- **Run the live test?** Run `npm run test:live`. On success the JSON reports only `ok`, platform, mode, token length and timings for the first fetch and cache hit.
+- **Run the live test?** Run `npm run test:live`. On success the JSON reports `ok`, platform, mode, token length and timings for the first fetch and cache hit. File mode also reports `fileMtimeMs`, the modification time of the file it read, in Unix milliseconds. Compare it with the producer's write time to check the mount. WorkBuddy determines token validity and OAuth session status on the server.
 
 </details>
 

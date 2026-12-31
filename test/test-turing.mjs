@@ -46,4 +46,5 @@ console.log(JSON.stringify({
   tokenLen: tok1.length,
   coldMs,
   warmMs,
+  ...(status0.mode === "file" ? { fileMtimeMs: getTuringStatus().fileMtimeMs } : {}),
 }))
