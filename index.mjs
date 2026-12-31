@@ -7417,6 +7417,8 @@ function notFree(site, model, why) {
 //   - a name in SERVED_ALIASES mapped to the model asked for, when
 //     allow_free_alias is on: the reply's model fields are written back to
 //     the model asked for (the same model's billing id, not a swap);
+//   - a CN_FLASH_REPLIES pair with allow_cn_flash_aliases on: rewrite
+//     the reply ID the same way, without inferring a billing tier;
 //   - anything else: the upstream body is cancelled and a 503
 //     model_swapped answer goes back, so magpie fails this account and asks
 //     the next account or the next member of the routing group. Nothing of
@@ -7427,6 +7429,20 @@ const SERVED_ALIASES = new Map([["hy4.1-flash-free", "hy4.1-flash"]])
 const SERVED_SCAN_MAX = 262144
 const SWAPPED_BLOCK_MS = 10 * 60_000
 const swappedBlocked = new Map()
+
+// Request -> accepted reply. A paid request may get the base ID, but
+// never follow that ID to a -free alias. The ID alone cannot prove billing.
+const ALLOW_CN_FLASH_ALIASES = "allow_cn_flash_aliases"
+const CN_FLASH_REPLIES = new Map([
+  ["glm-5.3-flash", "glm-5.3-flash-free"],
+  ["deepseek-v4.1-flash-paid", "deepseek-v4.1-flash"],
+  ["hy4.1-flash-paid", "hy4.1-flash"],
+  ["glm-5.3-flash-paid", "glm-5.3-flash"],
+])
+
+function cnFlashReply(site, asked, enabled) {
+  return enabled && site.id === "workbuddy" ? CN_FLASH_REPLIES.get(asked) : undefined
+}
 
 function servedModelOf(v) {
   if (!v || typeof v !== "object") return ""
@@ -7589,7 +7605,7 @@ function servedRewrite(asked, alias, sse) {
   })
 }
 
-async function servedGuard(site, res, asked, { allowAlias = false, maxBytes = SERVED_SCAN_MAX } = {}) {
+async function servedGuard(site, res, asked, { allowAlias = false, allowCnFlash = false, maxBytes = SERVED_SCAN_MAX } = {}) {
   if (!res || !res.body || typeof asked !== "string" || !asked) return { res, served: "", verdict: "unknown" }
   const ctype = res.headers.get("content-type") ?? ""
   const sse = /event-stream/i.test(ctype)
@@ -7623,14 +7639,12 @@ async function servedGuard(site, res, asked, { allowAlias = false, maxBytes = SE
       verdict: "unknown",
     }
   }
-  const alias = SERVED_ALIASES.get(served) === asked ? served : ""
-  if (served === asked) {
-    const body = servedStream(chunks, ended ? null : reader).pipeThrough(servedRewrite(asked, "", sse))
-    return { res: new Response(body, { status: res.status, statusText: res.statusText, headers: servedHeaders(res) }), served, verdict: "same" }
-  }
-  if (allowAlias && alias) {
+  // Resolve the CN alias even when only a later SSE event uses it.
+  const alias = cnFlashReply(site, asked, allowCnFlash)
+    ?? (allowAlias && SERVED_ALIASES.get(served) === asked ? served : "")
+  if (served === asked || served === alias) {
     const body = servedStream(chunks, ended ? null : reader).pipeThrough(servedRewrite(asked, alias, sse))
-    return { res: new Response(body, { status: res.status, statusText: res.statusText, headers: servedHeaders(res) }), served, verdict: "alias" }
+    return { res: new Response(body, { status: res.status, statusText: res.statusText, headers: servedHeaders(res) }), served, verdict: served === asked ? "same" : "alias" }
   }
   try {
     await reader.cancel()
@@ -8257,6 +8271,14 @@ function makePlugin(site) {
         return got
       },
       options: [
+        ...(site.ai ? [] : [{
+          key: ALLOW_CN_FLASH_ALIASES,
+          default: false,
+          label: "Accept additional WorkBuddy CN Flash aliases",
+          description: "Accept glm-5.3-flash-free for glm-5.3-flash and the base ID for paid DeepSeek V4.1, Hy4.1 and GLM-5.3 Flash requests. Magpie sees the requested ID. A base ID cannot confirm the paid tier.",
+          labels: { zh: "接受国内版 Flash 的额外模型别名" },
+          descriptions: { zh: "允许 glm-5.3-flash 返回 glm-5.3-flash-free，允许 DeepSeek V4.1、Hy4.1 和 GLM-5.3 Flash 的付费请求返回无 -paid 后缀的名称。Magpie 显示请求名，仅凭返回名无法确认付费档位。" },
+        }]),
         {
           key: FREE_ONLY,
           label: "Free models only",
@@ -8484,7 +8506,9 @@ function makePlugin(site) {
             const model = chat?.model
             const swappedKey = typeof model === "string" && model ? `${site.id}|${a.uid ?? a.accountId ?? ""}|${model}` : ""
             const blocked = swappedKey ? swappedBlockOf(swappedKey) : null
-            if (blocked) return modelSwapped(site, model, blocked.served)
+            const allowCnFlash = !site.ai && magpie?.option?.(site.id, ALLOW_CN_FLASH_ALIASES) === true
+            // A previously rejected alias may now be enabled. Keep real swaps blocked.
+            if (blocked && blocked.served !== cnFlashReply(site, model, allowCnFlash)) return modelSwapped(site, model, blocked.served)
             // a system prompt WorkBuddy refused before goes as the user's
             // words at once (see systemAsUser)
             const sysKey = native ? "" : digestOf(systemKeyOf(chat))
@@ -8589,7 +8613,7 @@ function makePlugin(site) {
             // renewed here: a mark the account had comes off
             if (res.status >= 400) return explained(res,native && !nativeOf(site, model) && [400, 404, 500].includes(res.status) ? messagesHint(site, model) : "")
             if (res.ok && typeof model === "string" && model) {
-              const g = await servedGuard(site, res, model, { allowAlias: magpie?.option?.(site.id, ALLOW_FREE_ALIAS) === true })
+              const g = await servedGuard(site, res, model, { allowCnFlash, allowAlias: magpie?.option?.(site.id, ALLOW_FREE_ALIAS) === true })
               if (g.verdict === "swapped") {
                 rememberSwapped(swappedKey, g.served)
                 return g.res

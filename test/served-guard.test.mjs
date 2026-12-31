@@ -148,3 +148,61 @@ test("modelSwapped builds a 503 with kept sign-in", async () => {
   const body = await res.json()
   assert.equal(body.error.code, "model_swapped")
 })
+
+const cn = _internal.SITES.workbuddy
+const ai = _internal.SITES["workbuddy-ai"]
+const flash = { allowCnFlash: true }
+const flashPairs = [
+  ["glm-5.3-flash", "glm-5.3-flash-free"],
+  ["deepseek-v4.1-flash-paid", "deepseek-v4.1-flash"],
+  ["hy4.1-flash-paid", "hy4.1-flash"],
+  ["glm-5.3-flash-paid", "glm-5.3-flash"],
+]
+
+test("CN Flash aliases are opt-in and absent from WorkBuddy AI", async () => {
+  const option = async plugin => (await plugin({})).auth.options.find(o => o.key === "allow_cn_flash_aliases")
+  assert.equal((await option(WorkBuddyAuthPlugin)).default, false)
+  assert.equal(await option(WorkBuddyAIAuthPlugin), undefined)
+})
+
+for (const [asked, served] of flashPairs) {
+  test(asked + " accepts its exact CN alias only with the new switch", async () => {
+    for (const [provider, options] of [[cn, {}], [cn, { allowAlias: true }], [ai, flash]]) {
+      const strict = await servedGuard(provider, Response.json({ model: served }), asked, options)
+      assert.equal(strict.res.status, 503)
+      assert.equal((await strict.res.json()).error.code, "model_swapped")
+    }
+    for (const shape of [model => ({ model }), model => ({ message: { model } }), model => ({ response: { model } })]) {
+      const r = await servedGuard(cn, Response.json({ ...shape(served), text: served }), asked, flash)
+      assert.equal(r.verdict, "alias")
+      assert.equal(r.served, served)
+      assert.deepEqual(await r.res.json(), { ...shape(asked), text: served })
+    }
+  })
+
+  test(asked + " checks split SSE events even when the alias appears later", async () => {
+    const raw = sseChunk(served)
+    const cut = raw.indexOf(served) + 3
+    const done = "data: [DONE]\n\n"
+    for (const first of ["", sseChunk(asked)]) {
+      const r = await servedGuard(cn, streamResponse([first, raw.slice(0, cut), raw.slice(cut), done]), asked, flash)
+      assert.equal(await r.res.text(), first + sseChunk(asked) + done)
+    }
+    const bad = await servedGuard(cn, streamResponse([raw, sseChunk("glm-5.4")]), asked, flash)
+    await assert.rejects(bad.res.text(), /glm-5\.4/)
+  })
+}
+
+test("CN aliases never chain, reverse, cross models or strip arbitrary suffixes", async () => {
+  for (const [asked, served] of [
+    ...flashPairs.map(([a, b]) => [b, a]),
+    ["hy4.1-flash-paid", "hy4.1-flash-free"],
+    ["glm-5.3-flash-paid", "glm-5.3-flash-free"],
+    ["deepseek-v4.1-flash-paid", "deepseek-v4.1-flash-free"],
+    ["deepseek-v4.1-flash-paid", "glm-5.3-flash"],
+    ["kimi-k3.2-flash", "kimi-k3.2-flash-free"],
+  ]) {
+    const r = await servedGuard(cn, Response.json({ model: served }), asked, { ...flash, allowAlias: true })
+    assert.equal(r.res.status, 503, asked + " -> " + served)
+  }
+})

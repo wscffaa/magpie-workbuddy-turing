@@ -94,7 +94,8 @@ The device-token hook also covers fresh OAuth sign-in and refresh at the domesti
 | **Leaves `workbuddy-ai` untouched** | International `workbuddy-ai` and API-key sessions skip device-token logic completely; non-`domestic` SDK variants fail closed |
 | **4-minute in-memory cache** | Caches the token in memory for 4 minutes (5-minute hard cap, no persistent token files, single-flight deduplication, child-process timeout guard) |
 | **Synced with upstream `0.2.92`** | Includes bounded recursive `$ref` union folding (`foldRoom` / `folding` / `foldFields`) so deep `$defs` tool schemas finish in ~2 ms |
-| **Strict served-model guard** | Checks the upstream response `model` before relaying chunks; by default (`allow_free_alias` off), any `served != requested` mismatch cancels the stream and returns `503 model_swapped` (`X-Magpie-Sign-In: kept`) so Magpie fails over cleanly |
+| **Strict served-model guard** | By default, a different first response model returns `503 model_swapped`. A later mismatch stops the stream. |
+| **Additional CN Flash aliases** | Turn on `allow_cn_flash_aliases` in Magpie to accept `glm-5.3-flash-free` for `glm-5.3-flash` and the corresponding base ID for `deepseek-v4.1-flash-paid`, `hy4.1-flash-paid` and `glm-5.3-flash-paid`. This is independent of `allow_free_alias`. Magpie sees the requested ID. A base ID alone cannot confirm the paid tier. |
 | **No binary redistribution** | Ships source only (CI blocks `.node` files). macOS, Windows and WSL2 use an installed SDK. Standalone Linux downloads and verifies the SDK locally |
 
 ## How It Works
