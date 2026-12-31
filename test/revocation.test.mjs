@@ -18,6 +18,45 @@ function revoked(refresh, extra = "") {
   }), { status: 401 })
 }
 
+function sameStored(a, b) {
+  return !!a && !!b && a.access === b.access && a.refresh === b.refresh && a.uid === b.uid
+}
+
+function lockedClient(state) {
+  let depth = 0
+  let maxDepth = 0
+  const client = { auth: {
+    lock: async (_opts, fn) => {
+      if (depth) throw new Error("non-reentrant lock")
+      depth++
+      maxDepth = Math.max(maxDepth, depth)
+      try { return await fn(state.value) } finally { depth-- }
+    },
+  } }
+  return { client, maxDepth: () => maxDepth }
+}
+
+async function hostRefresh(plugin, client, site, state, { switchAfter = null, switchOnError = null, skipHook = false } = {}) {
+  let fields
+  let discarded = false
+  let suppressed = false
+  await client.auth.lock({ path: { id: site.id } }, async held => {
+    if (skipHook) return
+    try {
+      fields = await plugin.auth.refresh(held)
+    } catch (error) {
+      if (switchOnError) state.value = switchOnError
+      if (sameStored(state.value, held)) throw error
+      suppressed = true
+      return
+    }
+    if (switchAfter) state.value = switchAfter
+    if (fields && sameStored(state.value, held)) state.value = { ...state.value, ...fields }
+    else if (fields) discarded = true
+  })
+  return { fields, discarded, suppressed }
+}
+
 test("call and refusedSignIn expose only safe revocation fields", async t => {
   const a = account("redaction-a", "fixture-access-redaction", "fixture-refresh-redaction")
   const secretPath = "/private/fixture/request-path"
@@ -69,6 +108,21 @@ test("same-refresh concurrent revocation isolates authorization state", async t 
   assert.match(_internal.refusedSignIn(ai, b), /refresh token revoked/)
 })
 
+test("seven same-refresh authorizations keep refusal state isolated", async t => {
+  let calls = 0
+  t.mock.method(globalThis, "fetch", async () => {
+    calls++
+    return revoked("fixture-refresh-seven")
+  })
+  const plugin = await WorkBuddyAIAuthPlugin({})
+  const accounts = Array.from({ length: 7 }, (_, i) => account(`same-refresh-seven-${i}`, `fixture-access-seven-${i}`, "fixture-refresh-seven"))
+  const results = await Promise.allSettled(accounts.map(a => plugin.auth.refresh(a)))
+
+  assert.equal(calls, 1)
+  assert.equal(results.every(result => result.status === "rejected" && result.reason.signIn === "expired"), true)
+  for (const a of accounts) assert.match(_internal.refusedSignIn(ai, a), /refresh token revoked/)
+})
+
 test("lock callback that never runs does not spend the refresh token", async t => {
   const calls = []
   t.mock.method(globalThis, "fetch", async url => {
@@ -86,6 +140,41 @@ test("lock callback that never runs does not spend the refresh token", async t =
   assert.equal(response.status, 200)
   assert.deepEqual(calls, ["/v3/config", "/v2/chat/completions"])
   assert.equal(calls.includes("/v2/plugin/auth/token/refresh"), false)
+})
+
+test("loader turns a logout during refresh into a controlled kept sign-out response", async t => {
+  const state = { value: account("loader-logout", "fixture-loader-logout-access", "fixture-loader-logout-refresh", Date.now() - 1) }
+  let started
+  const refreshing = new Promise(resolve => { started = resolve })
+  let release
+  const held = new Promise(resolve => { release = resolve })
+  const calls = []
+  t.mock.method(globalThis, "fetch", async url => {
+    const path = new URL(url).pathname
+    calls.push(path)
+    if (path === "/v2/plugin/auth/token/refresh") {
+      started()
+      await held
+      return Response.json({ data: { accessToken: "fixture-loader-logout-new-access", refreshToken: "fixture-loader-logout-new-refresh", expiresIn: 3600 } })
+    }
+    return new Response("unexpected chat", { status: 500 })
+  })
+  const { client, maxDepth } = lockedClient(state)
+  const plugin = await WorkBuddyAIAuthPlugin({ client })
+  const loader = await plugin.auth.loader(async () => state.value)
+  const request = loader.fetch(ai.endpoint + "/v2/chat/completions", {
+    method: "POST",
+    body: JSON.stringify({ model: "fixture-model", messages: [{ role: "user", content: "fixture" }] }),
+  })
+  await refreshing
+  state.value = undefined
+  release()
+  const response = await request
+
+  assert.equal(response.status, 401)
+  assert.equal(response.headers.get("X-Magpie-Sign-In"), "kept")
+  assert.deepEqual(calls, ["/v2/plugin/auth/token/refresh"])
+  assert.equal(maxDepth(), 1)
 })
 
 test("a late refresh cannot overwrite a reauthorized account or return its old token", async t => {
@@ -120,6 +209,7 @@ test("a late refresh cannot overwrite a reauthorized account or return its old t
     auth: {
       lock: async (_opts, fn) => fn(stored),
       set: async ({ body }) => {
+        if (stored.access !== "fixture-old-access" || stored.refresh !== "fixture-old-refresh") return { data: true }
         saves.push(body)
         stored = body
         return { data: true }
@@ -184,71 +274,83 @@ test("a late revoked response does not mark the reauthorized session", async t =
   assert.equal(_internal.refusedSignIn(ai, reauthorized), undefined)
 })
 
-test("auth.refresh returns no old fields when success arrives after reauth, logout, or account switch", async t => {
-  for (const mode of ["reauth", "logout", "switch"]) {
-    await t.test(mode, async sub => {
-      const old = account(`refresh-success-old-${mode}`, `fixture-success-old-access-${mode}`, `fixture-success-old-refresh-${mode}`, Date.now() - 1)
-      const replacement = account(`refresh-success-new-${mode}`, `fixture-success-new-access-${mode}`, `fixture-success-new-refresh-${mode}`, Date.now() + 3600_000)
-      let stored = old
-      let started
-      const refreshing = new Promise(resolve => { started = resolve })
-      let release
-      const held = new Promise(resolve => { release = resolve })
-      sub.mock.method(globalThis, "fetch", async url => {
-        if (new URL(url).pathname === "/v2/plugin/auth/token/refresh") {
-          started()
-          await held
-          return Response.json({ data: { accessToken: `fixture-success-late-access-${mode}`, refreshToken: `fixture-success-late-refresh-${mode}`, expiresIn: 3600 } })
-        }
-        return new Response("ok", { status: 200 })
-      })
-      const plugin = await WorkBuddyAIAuthPlugin({ client: { auth: { lock: async (_opts, fn) => fn(stored) } } })
-      const refreshingResult = plugin.auth.refresh(old)
-      await started
-      stored = mode === "logout" ? undefined : replacement
-      release()
-      const fields = await refreshingResult
-      if (fields) stored = { ...stored, ...fields }
-      assert.equal(fields, undefined)
-      if (mode === "logout") assert.equal(stored, undefined)
-      else assert.equal(stored.refresh, replacement.refresh)
-      assert.equal(_internal.refusedSignIn(ai, old), undefined)
-    })
-  }
+test("host conditional auth.refresh write rejects switch after hook return and does not reenter lock", async t => {
+  const old = account("host-old", "fixture-host-old-access", "fixture-host-old-refresh", Date.now() - 1)
+  const replacement = account("host-new", "fixture-host-new-access", "fixture-host-new-refresh", Date.now() + 3600_000)
+  const state = { value: old }
+  let calls = 0
+  t.mock.method(globalThis, "fetch", async url => {
+    if (new URL(url).pathname === "/v2/plugin/auth/token/refresh") {
+      calls++
+      return Response.json({ data: { accessToken: "fixture-host-rotated-access", refreshToken: "fixture-host-rotated-refresh", expiresIn: 3600 } })
+    }
+    return new Response("ok", { status: 200 })
+  })
+  const { client, maxDepth } = lockedClient(state)
+  const plugin = await WorkBuddyAIAuthPlugin({ client })
+  const late = await hostRefresh(plugin, client, ai, state, { switchAfter: replacement })
+
+  assert.equal(calls, 1)
+  assert.equal(late.discarded, true)
+  assert.equal(state.value.access, replacement.access)
+  assert.equal(state.value.refresh, replacement.refresh)
+  assert.equal(maxDepth(), 1)
 })
 
-test("auth.refresh returns no old fields when revocation arrives after reauth, logout, or account switch", async t => {
-  for (const mode of ["reauth", "logout", "switch"]) {
-    await t.test(mode, async sub => {
-      const old = account(`refresh-revoked-old-${mode}`, `fixture-revoked-old-access-${mode}`, `fixture-revoked-old-refresh-${mode}`, Date.now() - 1)
-      const replacement = account(`refresh-revoked-new-${mode}`, `fixture-revoked-new-access-${mode}`, `fixture-revoked-new-refresh-${mode}`, Date.now() + 3600_000)
-      let stored = old
-      let started
-      const refreshing = new Promise(resolve => { started = resolve })
-      let release
-      const held = new Promise(resolve => { release = resolve })
-      sub.mock.method(globalThis, "fetch", async url => {
-        if (new URL(url).pathname === "/v2/plugin/auth/token/refresh") {
-          started()
-          await held
-          return revoked(old.refresh)
-        }
-        return new Response("ok", { status: 200 })
-      })
-      const plugin = await WorkBuddyAIAuthPlugin({ client: { auth: { lock: async (_opts, fn) => fn(stored) } } })
-      const refreshingResult = plugin.auth.refresh(old)
-      await started
-      stored = mode === "logout" ? undefined : replacement
-      release()
-      const fields = await refreshingResult
-      if (fields) stored = { ...stored, ...fields }
-      assert.equal(fields, undefined)
-      if (mode === "logout") assert.equal(stored, undefined)
-      else assert.equal(stored.refresh, replacement.refresh)
-      assert.equal(_internal.refusedSignIn(ai, old), undefined)
-      assert.equal(_internal.refusedSignIn(ai, replacement), undefined)
-    })
-  }
+test("host conditional auth.refresh write skips a changed account before hook and suppresses late revocation", async t => {
+  const old = account("host-before-old", "fixture-before-old-access", "fixture-before-old-refresh", Date.now() - 1)
+  const replacement = account("host-before-new", "fixture-before-new-access", "fixture-before-new-refresh", Date.now() + 3600_000)
+  const state = { value: replacement }
+  let calls = 0
+  t.mock.method(globalThis, "fetch", async url => {
+    if (new URL(url).pathname === "/v2/plugin/auth/token/refresh") {
+      calls++
+      return revoked(old.refresh)
+    }
+    return new Response("ok", { status: 200 })
+  })
+  const { client, maxDepth } = lockedClient(state)
+  const plugin = await WorkBuddyAIAuthPlugin({ client })
+  const before = await hostRefresh(plugin, client, ai, state, { skipHook: true })
+  assert.equal(calls, 0)
+  assert.equal(before.fields, undefined)
+  assert.equal(before.discarded, false)
+
+  state.value = old
+  const late = await hostRefresh(plugin, client, ai, state, { switchOnError: replacement })
+  assert.equal(calls, 1)
+  assert.equal(late.suppressed, true)
+  assert.equal(_internal.refusedSignIn(ai, replacement), undefined)
+  assert.equal(state.value.refresh, replacement.refresh)
+  assert.equal(maxDepth(), 1)
+})
+
+test("host auth.refresh saves a normal rotation and can rotate the replacement twice", async t => {
+  const state = { value: account("host-normal", "fixture-host-normal-access", "fixture-host-normal-refresh", Date.now() - 1) }
+  const replies = [
+    { accessToken: "fixture-host-normal-access-1", refreshToken: "fixture-host-normal-refresh-1", expiresIn: 3600 },
+    { accessToken: "fixture-host-normal-access-2", refreshToken: "fixture-host-normal-refresh-2", expiresIn: 3600 },
+  ]
+  let calls = 0
+  t.mock.method(globalThis, "fetch", async url => {
+    if (new URL(url).pathname === "/v2/plugin/auth/token/refresh") {
+      calls++
+      return Response.json({ data: replies.shift() })
+    }
+    return new Response("ok", { status: 200 })
+  })
+  const { client, maxDepth } = lockedClient(state)
+  const plugin = await WorkBuddyAIAuthPlugin({ client })
+  const first = await hostRefresh(plugin, client, ai, state)
+  state.value.expires = Date.now() - 1
+  const second = await hostRefresh(plugin, client, ai, state)
+
+  assert.equal(first.discarded, false)
+  assert.equal(second.discarded, false)
+  assert.equal(calls, 2)
+  assert.equal(state.value.access, "fixture-host-normal-access-2")
+  assert.equal(state.value.refresh, "fixture-host-normal-refresh-2")
+  assert.equal(maxDepth(), 1)
 })
 
 test("a lock callback business error is preserved and marks only the current revoked session", async t => {
