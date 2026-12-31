@@ -7436,7 +7436,7 @@ const SERVED_ALIASES = new Map([
   ["hy4.1-flash", "hy4.1-flash-free"],
   ["hy4.1-flash-paid", "hy4.1-flash"],
 ])
-const SERVED_SCAN_MAX = 262144
+const SERVED_PREFLIGHT_MAX = 16 * 1024 * 1024
 const SWAPPED_BLOCK_MS = 10 * 60_000
 const swappedBlocked = new Map()
 
@@ -7472,15 +7472,30 @@ function servedSSEValue(event) {
   return servedJSON(data)
 }
 
-function* servedEvents(text, ended = false) {
-  // A CR at the end of a chunk may be the first byte of CRLF.
-  const ready = !ended && text.endsWith("\r") ? text.slice(0, -1) : text
-  let start = 0
-  for (const boundary of ready.matchAll(/(?:\r\n|\r(?!\n)|(?<!\r)\n){2}/g)) {
-    const separator = boundary[0]
-    const end = boundary.index + separator.length
-    yield { event: text.slice(start, boundary.index), separator, end }
-    start = end
+function servedEventReader() {
+  let partial = ""
+  let tail = ""
+  return function* (chunk, ended = false) {
+    const text = tail + chunk
+    // A CR at the end of a chunk may be the first byte of CRLF.
+    const ready = !ended && text.endsWith("\r") ? text.slice(0, -1) : text
+    let start = 0
+    for (const boundary of ready.matchAll(/(?:\r\n|\r(?!\n)|(?<!\r)\n){2}/g)) {
+      const separator = boundary[0]
+      const event = partial + text.slice(start, boundary.index)
+      start = boundary.index + separator.length
+      partial = ""
+      yield { event, separator }
+    }
+    const rest = text.slice(start)
+    if (ended) {
+      if (partial || rest) yield { event: partial + rest, separator: "" }
+    } else {
+      // Keep only line endings in the delimiter scan as the event grows.
+      const tailStart = rest.search(/[\r\n]*$/)
+      partial += rest.slice(0, tailStart)
+      tail = rest.slice(tailStart)
+    }
   }
 }
 
@@ -7555,55 +7570,48 @@ function servedStream(chunks, reader) {
   })
 }
 
-function servedRewrite(asked, alias, sse) {
+function rewriteServedFields(fields, asked, alias) {
+  let changed = false
+  for (const field of fields) {
+    if (field.model !== alias) continue
+    field.model = asked
+    changed = true
+  }
+  return changed
+}
+
+function servedRewrite(asked, alias) {
   const dec = new TextDecoder()
   const enc = new TextEncoder()
-  let rest = ""
-  const rewrite = (value) => {
+  const events = servedEventReader()
+  const rewriteEvent = (event) => {
+    const value = servedSSEValue(event)
     const fields = servedFields(value)
     const mismatch = mismatchedModel(fields, asked, alias)
     if (mismatch) throw new Error(`WorkBuddy answered model ${mismatch} when ${asked} was asked`)
-    const aliases = fields.filter(({ model }) => model === alias)
-    for (const field of aliases) field.model = asked
-    return aliases.length > 0
-  }
-  const rewriteEvent = (event) => {
-    const value = servedSSEValue(event)
-    if (!rewrite(value)) return event
+    if (!rewriteServedFields(fields, asked, alias)) return event
     const lines = event.split(/\r\n|[\r\n]/)
     const first = lines.findIndex((line) => servedDataLine.test(line))
     lines[first] = `data: ${JSON.stringify(value)}`
     return lines.filter((line, index) => index === first || !servedDataLine.test(line))
       .join(event.match(/\r\n|[\r\n]/)?.[0] ?? "\n")
   }
-  const relayEvents = (ctl, ended) => {
-    let offset = 0
-    for (const { event, separator, end } of servedEvents(rest, ended)) {
+  const relayEvents = (text, ctl, ended) => {
+    for (const { event, separator } of events(text, ended)) {
       ctl.enqueue(enc.encode(rewriteEvent(event) + separator))
-      offset = end
     }
-    rest = rest.slice(offset)
   }
   return new TransformStream({
     transform(chunk, ctl) {
-      rest += dec.decode(chunk, { stream: true })
-      if (sse) relayEvents(ctl, false)
+      relayEvents(dec.decode(chunk, { stream: true }), ctl, false)
     },
     flush(ctl) {
-      rest += dec.decode()
-      if (!rest) return
-      if (sse) {
-        relayEvents(ctl, true)
-        if (rest) ctl.enqueue(enc.encode(rewriteEvent(rest)))
-      } else {
-        const value = servedJSON(rest)
-        ctl.enqueue(enc.encode(rewrite(value) ? JSON.stringify(value) : rest))
-      }
+      relayEvents(dec.decode(), ctl, true)
     },
   })
 }
 
-async function servedGuard(site, res, asked, { allowAlias, maxBytes = SERVED_SCAN_MAX } = {}) {
+async function servedGuard(site, res, asked, { allowAlias, maxBytes = SERVED_PREFLIGHT_MAX } = {}) {
   if (!res || !res.body || typeof asked !== "string" || !asked) return { res, served: "", verdict: "unknown" }
   const ctype = res.headers.get("content-type") ?? ""
   const sse = /event-stream/i.test(ctype)
@@ -7612,45 +7620,64 @@ async function servedGuard(site, res, asked, { allowAlias, maxBytes = SERVED_SCA
   const alias = servedAliasOf(site, asked, allowAlias)
   const reader = res.body.getReader()
   const dec = new TextDecoder()
-  const chunks = []
-  let text = ""
+  const events = sse ? servedEventReader() : null
+  let prefix = Buffer.alloc(0)
+  let overflow
   let bytes = 0
+  let valueJSON
   let fields = []
   let ended = false
-  while (!fields.length && bytes < maxBytes) {
+  // Read through the first model-bearing SSE event or the entire JSON body.
+  // Limit the bytes inspected, even if a single transport chunk crosses the limit.
+  for (;;) {
     const { done, value } = await reader.read()
     ended = done
-    if (done) {
-      text += dec.decode()
-    } else {
-      chunks.push(value)
-      bytes += value.byteLength
-      text += dec.decode(value, { stream: true })
+    let head
+    if (!done) {
+      head = value.subarray(0, maxBytes - bytes)
+      if (head.length < value.length) overflow = value.subarray(head.length)
+      const size = bytes + head.length
+      if (size > prefix.length) {
+        const next = Buffer.allocUnsafe(Math.min(maxBytes, Math.max(size, 4096, prefix.length * 2)))
+        prefix.copy(next, 0, 0, bytes)
+        prefix = next
+      }
+      prefix.set(head, bytes)
+      bytes = size
     }
     if (sse) {
-      let offset = 0
-      for (const { event, end } of servedEvents(text, done)) {
-        offset = end
+      const text = done ? dec.decode() : dec.decode(head, { stream: true })
+      for (const { event } of events(text, done)) {
         fields = servedFields(servedSSEValue(event))
         if (fields.length) break
       }
-      text = text.slice(offset)
-      if (done && !fields.length) fields = servedFields(servedSSEValue(text))
-    } else {
-      fields = servedFields(servedJSON(text))
+    } else if (done) {
+      valueJSON = servedJSON(dec.decode(prefix.subarray(0, bytes)))
+      fields = servedFields(valueJSON)
     }
-    if (done) break
+    if (done || fields.length || overflow) break
   }
   const mismatch = mismatchedModel(fields, asked, alias)
-  if (mismatch) {
-    try {
-      await reader.cancel()
-    } catch {}
-    return { res: modelSwapped(site, asked, mismatch), served: mismatch, verdict: "swapped" }
+  if (mismatch || (overflow && !fields.length)) {
+    await reader.cancel().catch(() => {})
+    if (mismatch) return { res: modelSwapped(site, asked, mismatch), served: mismatch, verdict: "swapped" }
+    const code = "model_check_limit"
+    const error = { message: `WorkBuddy response exceeded the ${maxBytes}-byte model verification limit.`, type: code, code }
+    return {
+      res: Response.json({ error }, { status: 503, headers: { "X-Magpie-Sign-In": "kept" } }),
+      served: "",
+      verdict: "limit",
+    }
   }
   const served = fields[0]?.model ?? ""
   const verdict = !served ? "unknown" : fields.some(({ model }) => model === alias) ? "alias" : "same"
-  const body = servedStream(chunks, ended ? null : reader).pipeThrough(servedRewrite(asked, alias, sse))
+  const initial = prefix.subarray(0, bytes)
+  let body
+  if (sse) {
+    body = servedStream(overflow ? [initial, overflow] : [initial], ended ? null : reader).pipeThrough(servedRewrite(asked, alias))
+  } else {
+    body = rewriteServedFields(fields, asked, alias) ? JSON.stringify(valueJSON) : initial
+  }
   return { res: new Response(body, { status: res.status, statusText: res.statusText, headers: servedHeaders(res) }), served, verdict }
 }
 
@@ -8374,12 +8401,10 @@ function makePlugin(site) {
             ;({ body, chat, changed, names } = prepared(body, native))
             if (native) names = {}
             if (dshOff() && hideDsh(chat)) changed = true
-            // the switch is checked before anything is sent: a model not
-            // free, or one whose price can't be read, never reaches
-            // WorkBuddy. The model is read off the chat parsed above; a body
-            // prepared leaves unread (bytes on Messages) is read for it.
+            // Native Messages can send bytes verbatim. Read the model from
+            // them for validation without replacing the outbound body.
+            const model = (chat ?? chatOf(bodyString(body)))?.model
             if (freeOnly()) {
-              const model = (chat ?? chatOf(typeof body === "string" ? body : bodyString(body)))?.model
               let list
               try {
                 list = await listed(a)
@@ -8497,7 +8522,6 @@ function makePlugin(site) {
             }
             // a model known to turn tool results then the user's message away
             // gets the empty reply between them up front (see endsAfterTools)
-            const model = chat?.model
             const swappedKey = typeof model === "string" && model ? `${site.id}|${a.uid ?? a.accountId ?? ""}|${model}` : ""
             const allowAlias = magpie?.option?.(site.id, ALLOW_FREE_ALIAS)
             const blocked = swappedKey ? swappedBlockOf(swappedKey) : null
@@ -8612,8 +8636,8 @@ function makePlugin(site) {
               const g = await servedGuard(site, res, model, { allowAlias })
               if (g.verdict === "swapped") {
                 rememberSwapped(swappedKey, g.served)
-                return g.res
               }
+              if (!g.res.ok) return g.res
               res = g.res
             }
             // kept as the account it went as, after any renewal

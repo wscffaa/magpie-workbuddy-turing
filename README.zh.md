@@ -236,7 +236,7 @@ npm run configure-magpie
 
 在 `ghcr.io/yetone/magpie` 的插件界面安装后，容器只具备 JavaScript 插件。Wine 和国内版 SDK 需要单独配置。临时安装在容器可写层的依赖会在重建时丢失，即使 OAuth 仍显示已登录，聊天也可能尚未就绪。
 
-- **只读挂载令牌。** 由获授权的 SDK 签发端持续更新文件。将文件所在目录只读挂载到 `/config/` 下，使容器能读到原子替换后的文件。在 Magpie 服务环境中设置 `WORKBUDDY_DEVICE_TOKEN_FILE=/config/workbuddy-runtime/device-token`。
+- **只读挂载令牌。** 由获授权的 SDK 签发端持续更新文件。将文件所在目录只读挂载到 `/config/` 下，使容器能读到原子替换后的文件。在 Magpie 服务环境中设置 `WORKBUDDY_DEVICE_TOKEN_FILE=/config/workbuddy-runtime/device-token`。官方镜像以非 root 用户（UID `65532`）运行，每次替换后的文件和沿途目录都要允许该用户读取和进入，例如用 GID `65532`、文件权限 `0640` 和目录权限 `0750`。
 - **派生 Linux x86_64 镜像。** 将 `wine64` 装入镜像，并用 `WORKBUDDY_TURING_SHIM_DIR=/config/magpie-workbuddy-turing-shim` 指定桥接目录。挂载 `/config` 卷会覆盖镜像同路径的文件。部署时从镜像把桥接文件复制到卷内，或直接在卷内运行安装脚本。
 
 启用聊天路由前，在容器内的插件检出目录用服务的环境变量和挂载运行 `npm run test:live`。

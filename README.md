@@ -236,7 +236,7 @@ The command keeps usage polls at least 30 minutes apart and enables domestic che
 
 The Plugins UI in `ghcr.io/yetone/magpie` installs the JavaScript provider. Wine and the domestic SDK need separate setup. Dependencies installed in a running container's writable layer disappear when the container is recreated. A saved OAuth sign-in can still appear before chat is ready.
 
-- **Read-only token mount.** Have an authorized SDK producer keep the token file current. Mount its directory read-only under `/config/` so atomic file replacements are visible inside the container. Set `WORKBUDDY_DEVICE_TOKEN_FILE=/config/workbuddy-runtime/device-token` in the Magpie service environment.
+- **Read-only token mount.** Have an authorized SDK producer keep the token file current. Mount its directory read-only under `/config/` so atomic file replacements are visible inside the container. Set `WORKBUDDY_DEVICE_TOKEN_FILE=/config/workbuddy-runtime/device-token` in the Magpie service environment. The official image runs as non-root UID `65532`, so keep every replacement file readable and its directories traversable by that user, for example with GID `65532`, file mode `0640` and directory mode `0750`.
 - **Derived Linux x86_64 image.** Bake in `wine64` and provision the shim with `WORKBUDDY_TURING_SHIM_DIR=/config/magpie-workbuddy-turing-shim`. A volume mounted on `/config` covers files baked into that path. Seed the shim into the mounted volume from the image or run setup against the volume during deployment.
 
 Run `npm run test:live` from the provider checkout inside the container with the service's environment and mounts before routing chat to it.

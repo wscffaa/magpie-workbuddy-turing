@@ -55,6 +55,8 @@ The installer skips local shim setup, adds the provider through the Magpie CLI a
 
 The Plugins UI in `ghcr.io/yetone/magpie` installs the provider without Wine or the SDK. Container recreation removes dependencies installed only in the writable layer. Mount an authorized producer's rotating token directory read-only under `/config/` and set `WORKBUDDY_DEVICE_TOKEN_FILE` to the file inside that mount. On Linux x86_64, a derived image can provide `wine64` and seed the shim at `WORKBUDDY_TURING_SHIM_DIR=/config/magpie-workbuddy-turing-shim` on the mounted `/config` volume. Run `npm run test:live` inside the container with the same environment and mounts used by Magpie. See the [Docker deployment instructions](https://github.com/wscffaa/magpie-workbuddy-turing#docker-persistent-deployment).
 
+The official image runs as non-root UID `65532`, so ensure the mounted directories remain traversable and the token file remains readable after every atomic replacement.
+
 ## Configure Magpie
 
 From the provider checkout, preview the plan and check the listed warnings. Quit Magpie before applying.

@@ -138,18 +138,42 @@ test("later multiline SSE events normalize every model field across CRLF and dat
   assert.deepEqual(JSON.parse(payload), { model: asked, message: { model: asked }, response: { model: asked } })
 })
 
-test("unnamed SSE passes unchanged and later models are checked past the scan limit", async () => {
+test("a complete unnamed SSE reply passes unchanged", async () => {
   const raw = 'data: {"id":"x","choices":[{"delta":{"content":"hi"}}]}\n\n'
   const asked = "deepseek-v4.1-flash"
   const noModel = await servedGuard(site, streamResponse([raw]), asked)
   assert.equal(noModel.verdict, "unknown")
   assert.equal(await noModel.res.text(), raw)
-  const aliased = await servedGuard(site, streamResponse([raw, sseChunk(asked + "-free")]), asked, { maxBytes: 1 })
-  assert.equal(aliased.verdict, "unknown")
-  assert.equal(await aliased.res.text(), raw + sseChunk(asked))
-  const wrong = await servedGuard(site, streamResponse([raw, sseChunk("glm-5.4")]), asked, { maxBytes: 1 })
-  assert.equal(wrong.verdict, "unknown")
-  await assert.rejects(wrong.res.text(), /glm-5\.4/)
+})
+
+test("preflight rejects over-limit bytes consistently before relaying JSON or SSE", async () => {
+  const asked = "deepseek-v4.1-flash"
+  const json = JSON.stringify({ model: "glm-5.4", content: "字".repeat(24) })
+  for (const [mime, raw] of [
+    ["application/json", json],
+    ["text/event-stream", `data: ${json}\r\n\r\n`],
+  ]) {
+    for (const chunks of [[raw], [raw.slice(0, 36), raw.slice(36)]]) {
+      const result = await servedGuard(site, streamResponse(chunks, mime), asked, { maxBytes: 64 })
+      assert.equal(result.verdict, "limit", mime)
+      assert.equal(result.res.status, 503)
+      assert.equal(result.res.headers.get("X-Magpie-Sign-In"), "kept")
+      assert.equal((await result.res.json()).error.code, "model_check_limit")
+    }
+    await assertSwap(await servedGuard(site, streamResponse([raw], mime), asked, { maxBytes: enc.encode(raw).length }), "glm-5.4")
+  }
+})
+
+test("SSE checks the first model after unnamed events and applies the limit before relay only", async () => {
+  const asked = "deepseek-v4.1-flash"
+  const first = ": ping\n\n" + sseChunk(asked + "-free")
+  const later = sseChunk(asked, "字".repeat(100))
+  const maxBytes = enc.encode(first).length
+  for (const chunks of [[first + later], [first, later]]) {
+    const result = await servedGuard(site, streamResponse(chunks), asked, { maxBytes })
+    assert.equal(result.verdict, "alias")
+    assert.equal(await result.res.text(), ": ping\n\n" + sseChunk(asked) + later)
+  }
 })
 
 test("CR-only SSE boundaries separate successive model-bearing events", async () => {
@@ -227,6 +251,77 @@ test("loader uses the unset default, clears a now-allowed cache entry and still 
   assert.equal((await wrong.json()).error.code, "model_swapped")
   assert.equal((await send()).status, 503)
   assert.equal(upstream.mock.callCount(), 4)
+})
+
+test("loader rejects and caches a large initial model mismatch regardless of chunk boundaries", async (t) => {
+  const asked = "deepseek-v4.1-flash"
+  const plugin = await WorkBuddyAuthPlugin({ magpie: { option: () => false } })
+  const url = site.endpoint + "/v2/chat/completions"
+  let mime
+  let chunks
+  const upstream = t.mock.method(globalThis, "fetch", async () => streamResponse(chunks, mime))
+  const large = "x".repeat(263000)
+  let firstCalls = 0
+  for (const [contentType, served, reply] of [
+    ["application/json", "deepseek-v4.1-flash-free", JSON.stringify({ model: "deepseek-v4.1-flash-free", content: large })],
+    ["application/json", "glm-5.4", JSON.stringify({ model: asked, content: large, response: { model: "glm-5.4" } })],
+    ["text/event-stream", "deepseek-v4.1-flash-free", sseChunk(asked + "-free", large)],
+  ]) {
+    mime = contentType
+    for (const partitions of [[reply], [reply.slice(0, 262144), reply.slice(262144)], [reply.slice(0, -2), reply.slice(-2, -1), reply.slice(-1)]]) {
+      chunks = partitions
+      const key = `fixture-boundary-${++firstCalls}`
+      t.after(() => swappedBlocked.delete(`workbuddy|anonymous_${key.slice(-8)}|${asked}`))
+      const loader = await plugin.auth.loader(async () => ({ type: "api", key }))
+      const send = () => loader.fetch(url, {
+        method: "POST",
+        body: JSON.stringify({ model: asked, stream: mime === "text/event-stream", reasoning_effort: "none", messages: [] }),
+      })
+      for (const attempt of [1, 2]) {
+        const result = await send()
+        assert.equal(result.status, 503, `${mime}, attempt ${attempt}`)
+        assert.equal(result.headers.get("X-Magpie-Sign-In"), "kept")
+        const { error } = await result.json()
+        assert.equal(error.code, "model_swapped")
+        assert.ok(error.message.includes(served))
+      }
+      assert.equal(upstream.mock.callCount(), firstCalls)
+    }
+  }
+})
+
+test("native Messages checks string and binary model IDs and keeps outbound bytes", async (t) => {
+  const asked = "claude-sonnet-5.5"
+  const url = site.endpoint + "/v1/messages"
+  const request = ` \n${JSON.stringify({ model: asked, messages: [{ role: "user", content: "字" }], max_tokens: 4 })}\n`
+  const bytes = enc.encode(request)
+  const padded = new Uint8Array(bytes.length + 4)
+  padded.set(bytes, 2)
+  const payloads = [request, bytes, bytes.buffer, new DataView(padded.buffer, 2, bytes.length)]
+  const plugin = await WorkBuddyAuthPlugin({})
+  let payload
+  let served
+  const upstream = t.mock.method(globalThis, "fetch", async (input, init) => {
+    assert.equal(input, url)
+    assert.equal(init.body, payload)
+    return Response.json({ type: "message", model: served })
+  })
+  for (const [index, input] of payloads.entries()) {
+    payload = input
+    const key = `fixture-messages-${index}`
+    t.after(() => swappedBlocked.delete(`workbuddy|anonymous_${key.slice(-8)}|${asked}`))
+    const loader = await plugin.auth.loader(async () => ({ type: "api", key }))
+    const send = () => loader.fetch(url, { method: "POST", body: payload })
+    served = asked
+    const accepted = await send()
+    assert.equal(accepted.status, 200)
+    assert.equal((await accepted.json()).model, asked)
+    served = "glm-5.4"
+    const rejected = await send()
+    assert.equal(rejected.status, 503)
+    assert.equal((await rejected.json()).error.code, "model_swapped")
+  }
+  assert.equal(upstream.mock.callCount(), 2 * payloads.length)
 })
 
 test("modelSwapped builds a 503 with kept sign-in", async () => {
