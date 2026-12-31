@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow `<upstream>-turing.<patch>`.
 
+## [Unreleased]
+
+### Fixed
+
+- Accept WorkBuddy's `deepseek-v4.1-flash-free` free-billing alias for `deepseek-v4.1-flash` when `allow_free_alias` is enabled, rewriting it back to the requested model instead of returning `503 model_swapped`.
+- 当开启 `allow_free_alias` 时，接受 WorkBuddy 用免费计费 ID `deepseek-v4.1-flash-free` 回复 `deepseek-v4.1-flash` 请求，并将其改写回所请求的模型，不再返回 `503 model_swapped`。
+
 ## [0.2.92-turing.5] - 2026-12-30
 
 ### Added

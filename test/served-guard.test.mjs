@@ -137,8 +137,18 @@ test("a later chunk naming the alias fails the stream when allowAlias is off", a
   await assert.rejects(r.res.text(), /hy4\.1-flash-free/)
 })
 
-test("SERVED_ALIASES has exactly the documented same-model pair", () => {
-  assert.deepEqual([...SERVED_ALIASES.entries()], [["hy4.1-flash-free", "hy4.1-flash"]])
+test("allowAlias rewrites deepseek-v4.1-flash-free to deepseek-v4.1-flash", async () => {
+  const raw = `data: ${JSON.stringify({ type: "response.created", response: { model: "deepseek-v4.1-flash-free" } })}\n\n`
+  const r = await servedGuard(site, streamResponse([raw]), "deepseek-v4.1-flash", { allowAlias: true })
+  assert.equal(r.verdict, "alias")
+  assert.equal(await r.res.text(), `data: ${JSON.stringify({ type: "response.created", response: { model: "deepseek-v4.1-flash" } })}\n\n`)
+})
+
+test("SERVED_ALIASES has exactly the documented same-model pairs", () => {
+  assert.deepEqual([...SERVED_ALIASES.entries()], [
+    ["hy4.1-flash-free", "hy4.1-flash"],
+    ["deepseek-v4.1-flash-free", "deepseek-v4.1-flash"],
+  ])
 })
 
 test("modelSwapped builds a 503 with kept sign-in", async () => {

@@ -7370,9 +7370,10 @@ function cnEstimateOption() {
 // and a request for any other is answered here, never sent. A price that
 // can't be read is not free, and a list that can't be read sends nothing.
 const FREE_ONLY = "free_only"
-// ALLOW_FREE_ALIAS treats hy4.1-flash-free as the same model as hy4.1-flash
-// (the free billing id WorkBuddy answers under). Off: any model other than
-// the one asked for is stopped with 503 model_swapped (see servedGuard).
+// ALLOW_FREE_ALIAS treats a free billing id in SERVED_ALIASES (such as
+// hy4.1-flash-free or deepseek-v4.1-flash-free) as the model asked for.
+// Off: any model other than the one asked for is stopped with 503
+// model_swapped (see servedGuard).
 const ALLOW_FREE_ALIAS = "allow_free_alias"
 // PRICE_TTL is how long a list read for that check is used before it is
 // read again: a promotion that ends stops counting as free within it.
@@ -7408,11 +7409,11 @@ function notFree(site, model, why) {
 //
 // A reply names the model that answered it: a chat chunk's `model`, a
 // Messages event's `message.model`, a Responses event's `response.model`.
-// WorkBuddy answers a request for hy4.1-flash with hy4.1-flash-free, the
-// free billing id of the same Hy4.1-Flash model; magpie's swap check does
-// not know the -free suffix, so it marks every such call as another model
-// (● 换了模型). This guard reads the first model the reply names before
-// anything is handed to magpie:
+// WorkBuddy answers a request for hy4.1-flash (or deepseek-v4.1-flash) with
+// hy4.1-flash-free (or deepseek-v4.1-flash-free), the free billing id of the
+// same model; magpie's swap check does not know the -free suffix, so it
+// marks every such call as another model (● 换了模型). This guard reads
+// the first model the reply names before anything is handed to magpie:
 //   - the model asked for: the reply passes as it came;
 //   - a name in SERVED_ALIASES mapped to the model asked for, when
 //     allow_free_alias is on: the reply's model fields are written back to
@@ -7423,7 +7424,10 @@ function notFree(site, model, why) {
 //     the other model's reply reaches the client.
 // Every later chunk is watched too: a reply that names another model after
 // the first passes ends the stream with an error instead of carrying it on.
-const SERVED_ALIASES = new Map([["hy4.1-flash-free", "hy4.1-flash"]])
+const SERVED_ALIASES = new Map([
+  ["hy4.1-flash-free", "hy4.1-flash"],
+  ["deepseek-v4.1-flash-free", "deepseek-v4.1-flash"],
+])
 const SERVED_SCAN_MAX = 262144
 const SWAPPED_BLOCK_MS = 10 * 60_000
 const swappedBlocked = new Map()
@@ -8288,11 +8292,11 @@ function makePlugin(site) {
         },
         {
           key: ALLOW_FREE_ALIAS,
-          label: "Treat hy4.1-flash-free as hy4.1-flash",
-          description: `WorkBuddy answers a request for hy4.1-flash with the model id hy4.1-flash-free, the free billing id of the same Hy4.1-Flash model. Off: any reply whose model differs from the one asked for is stopped and answered 503, so magpie tries the next account or pool. On: a reply under hy4.1-flash-free is accepted and its model field is written back to hy4.1-flash, so magpie doesn't mark the account as having switched models. Other models are always stopped.`,
-          labels: { zh: "把 hy4.1-flash-free 当作 hy4.1-flash", "zh-TW": "把 hy4.1-flash-free 當作 hy4.1-flash", ja: "hy4.1-flash-free を hy4.1-flash として扱う", de: "hy4.1-flash-free als hy4.1-flash behandeln" },
+          label: "Treat -free billing ids (hy4.1-flash, deepseek-v4.1-flash) as the asked model",
+          description: `WorkBuddy answers a request for hy4.1-flash or deepseek-v4.1-flash with hy4.1-flash-free or deepseek-v4.1-flash-free, the free billing id of the same model. Off: any reply whose model differs from the one asked for is stopped and answered 503, so magpie tries the next account or pool. On: such a reply is accepted and its model field is written back to the model asked for, so magpie doesn't mark the account as having switched models. Other models are always stopped.`,
+          labels: { zh: "把 hy4.1-flash / deepseek-v4.1-flash 的 -free 计费 id 当作所请求的模型", "zh-TW": "把 hy4.1-flash / deepseek-v4.1-flash 的 -free 計費 id 當作所請求的模型", ja: "hy4.1-flash / deepseek-v4.1-flash の -free 課金 id を要求モデルとして扱う", de: "-free-Abrechnungs-IDs von hy4.1-flash / deepseek-v4.1-flash als angefragtes Modell behandeln" },
           descriptions: {
-            zh: `WorkBuddy 对 hy4.1-flash 的请求会以模型 id hy4.1-flash-free 回答，这是同一个 Hy4.1-Flash 模型的免费计费 id。关闭：只要回复里的模型与请求不同就中断并返回 503，由 magpie 换下一个账号或路由池。开启：接受 hy4.1-flash-free 的回复并把 model 字段写回 hy4.1-flash，magpie 就不会把该账号标记为换了模型。其他模型始终会被中断。`,
+            zh: `WorkBuddy 对 hy4.1-flash 或 deepseek-v4.1-flash 的请求会以模型 id hy4.1-flash-free 或 deepseek-v4.1-flash-free 回答，这是同一模型的免费计费 id。关闭：只要回复里的模型与请求不同就中断并返回 503，由 magpie 换下一个账号或路由池。开启：接受这类回复并把 model 字段写回所请求的模型，magpie 就不会把该账号标记为换了模型。其他模型始终会被中断。`,
             "zh-TW": `WorkBuddy 對 hy4.1-flash 的請求會以模型 id hy4.1-flash-free 回答，這是同一個 Hy4.1-Flash 模型的免費計費 id。關閉：只要回覆裡的模型與請求不同就中斷並回傳 503，由 magpie 換下一個帳號或路由池。開啟：接受 hy4.1-flash-free 的回覆並把 model 欄位寫回 hy4.1-flash，magpie 就不會把該帳號標記為換了模型。其他模型始終會被中斷。`,
             ja: `WorkBuddy は hy4.1-flash のリクエストに、同じ Hy4.1-Flash モデルの無料課金 id である hy4.1-flash-free で答えます。オフ：返答の model がリクエストと違えば中断して 503 を返し、magpie が次のアカウントやルーティングプールを試します。オン：hy4.1-flash-free の返答を受け入れ、model フィールドを hy4.1-flash に書き戻すので、magpie はそのアカウントを別モデルに切り替えたと記録しません。ほかのモデルは常に中断します。`,
             de: `WorkBuddy antwortet auf eine Anfrage für hy4.1-flash mit der Modell-id hy4.1-flash-free, der kostenlosen Abrechnungs-id desselben Hy4.1-Flash-Modells. Aus: Jede Antwort, deren Modell vom angefragten abweicht, wird abgebrochen und mit 503 beantwortet, sodass magpie das nächste Konto oder den nächsten Pool versucht. Ein: Eine Antwort unter hy4.1-flash-free wird angenommen und ihr model-Feld auf hy4.1-flash zurückgeschrieben, sodass magpie das Konto nicht als Modellwechsel markiert. Andere Modelle werden immer abgebrochen.`,
