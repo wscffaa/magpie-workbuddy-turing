@@ -89,7 +89,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - 4-minute active token cache (5-minute hard cap), single-flight deduplication, 15s watchdog, and `MAGPIE_WORKBUDDY_DEVICE_TOKEN=0` kill-switch.
 - Zero-hardware unit tests (`npm test`), live integration self-test (`npm run test:live`), and SHA-pinned GitHub Actions CI (`ubuntu-latest` + `macos-latest` `cfpump.c` compile check).
 - Clean default shim location (`~/.local/share/magpie-workbuddy-turing-shim`) with automatic fallback to `~/.dsh/turing-sdk-macos-shim`.
-- Custom vector plugin icons (`icon.svg` / `icon.png`), dark/light README SVGs, and bilingual docs (`README.md` / `README.zh.md`).
+- Custom vector plugin icons (`icon.svg` / `icon.png`), dark/light README SVGs, and English and Simplified Chinese READMEs.
 
 ### Based On
 

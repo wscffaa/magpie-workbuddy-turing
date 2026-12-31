@@ -14,7 +14,7 @@ Run `npm test` with Node.js 20 or later. On Windows this also runs isolated test
 
 Follow the syntax checks in [CI](.github/workflows/ci.yml) before submitting a PR. Run `bash -n` separately for each shell script and `node --check` separately for each JavaScript file.
 
-For an optional live check on macOS, Linux x86_64, WSL2 or Windows x64 (experimental), follow the platform prerequisites in [the README](README.md#quick-start) and run the following commands from the repository root.
+For an optional live check on macOS, Linux x86_64, WSL2 or Windows x64 (experimental), follow the platform prerequisites in [the README](README.en.md#quick-start) and run the following commands from the repository root.
 
 ```sh
 npm run setup-shim

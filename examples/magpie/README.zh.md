@@ -9,7 +9,7 @@ npm run configure-magpie -- --dry-run
 npm run configure-magpie
 ```
 
-`auto` 在有零个或一个国内账号时选单号档，有两个或更多时选账号池档。也可指定 `--profile single` 或 `--profile pool`。单号档适合一到两个账号保守起步。账号池示例适合三个及以上账号，可选配国际版回退。SDK 安装步骤见[快速开始](../../README.zh.md#快速安装)。
+`auto` 在有零个或一个国内账号时选单号档，有两个或更多时选账号池档。也可指定 `--profile single` 或 `--profile pool`。单号档适合一到两个账号保守起步。账号池示例适合三个及以上账号，可选配国际版回退。SDK 安装步骤见[快速开始](../../README.md#快速安装)。
 
 | 示例 | 参数 |
 | --- | --- |

@@ -9,7 +9,7 @@ npm run configure-magpie -- --dry-run
 npm run configure-magpie
 ```
 
-`auto` uses the single profile for zero or one domestic account and the pool profile for two or more. Override it with `--profile single` or `--profile pool`. The single profile is a conservative starting point for one or two accounts. The pool example is for three or more accounts and includes an optional international fallback. See the [provider quick start](../../README.md#quick-start) for shim installation.
+`auto` uses the single profile for zero or one domestic account and the pool profile for two or more. Override it with `--profile single` or `--profile pool`. The single profile is a conservative starting point for one or two accounts. The pool example is for three or more accounts and includes an optional international fallback. See the [provider quick start](../../README.en.md#quick-start) for shim installation.
 
 | Example | Values |
 | --- | --- |
